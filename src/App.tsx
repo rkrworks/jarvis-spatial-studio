@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CameraManager } from './camera/cameraManager';
 import { HandTracker } from './tracking/handTracker';
 import { GestureEngine } from './gestures/gestureEngine';
+import { applyContinuousGestureControls, executeGestureEvent } from './gestures/gestureActionExecutor';
 import { SpatialViewportEngine, type BoxSelectRect, type ProjectedLabel } from './rendering/viewportEngine';
 import { drawHandSkeletonOverlay } from './rendering/handOverlay';
 import { CAMERA_RESOLUTIONS, type CameraStatus, type GestureSnapshot, type TrackingStatus } from './types/spatial';
@@ -74,6 +75,13 @@ export function App() {
   const rightOpen = useCadStore((s) => s.rightOpen);
   const setPanelSize = useCadStore((s) => s.setPanelSize);
   const sketchActive = useCadStore((s) => s.sketchActive);
+  const cameraZoomPct = useCadStore((s) => s.cameraZoomPct);
+  const sectionView = useCadStore((s) => s.sectionView);
+  const isolateSnapshot = useSceneStore((s) => s.isolateSnapshot);
+  const explodedAssemblies = useSceneStore((s) => s.explodedAssemblies);
+  const explodeFactor = useSceneStore((s) => s.explodeFactor);
+  const showGrid = useSceneStore((s) => s.showGrid);
+  const hasExploded = Object.keys(explodedAssemblies).length > 0;
 
   useEffect(() => {
     trackerRef.current?.setCalibration(calibration);
@@ -153,46 +161,32 @@ export function App() {
         }
         const calNow = useSceneStore.getState().calibration;
         const cadNow = useCadStore.getState();
+        const stNow = useSceneStore.getState();
         const gestureCtx = cadNow.sketchActive
           ? 'sketching'
           : snapshotCheckDragging(engineRef.current)
             ? 'dragging'
-            : 'idle';
+            : stNow.activeTool === 'measure_distance' || stNow.activeTool === 'measure_angle'
+              ? 'measuring'
+              : Object.keys(stNow.explodedAssemblies).length > 0
+                ? 'assembly_explode'
+                : cadNow.sectionView.enabled
+                  ? 'section_view'
+                  : 'idle';
         const snapshot = gst.update(hands, now, gestureCtx);
         latestSnapshotRef.current = snapshot;
         engine.applyGestureSnapshot(snapshot);
+        applyContinuousGestureControls(snapshot, engineRef.current);
 
-        // Dispatch newly accepted discrete 32-gesture actions once per event ID
-        if (snapshot.lastEvent && snapshot.lastEvent.accepted && !snapshot.lastEvent.pendingConfirm && snapshot.lastEvent.id !== lastDispatchedEventIdRef.current) {
+        // Single centralized executor for all 42 gestures (zero scattered switch blocks in App.tsx)
+        if (
+          snapshot.lastEvent &&
+          snapshot.lastEvent.accepted &&
+          !snapshot.lastEvent.pendingConfirm &&
+          snapshot.lastEvent.id !== lastDispatchedEventIdRef.current
+        ) {
           lastDispatchedEventIdRef.current = snapshot.lastEvent.id;
-          const ev = snapshot.lastEvent;
-          const st = useSceneStore.getState();
-          switch (ev.gesture) {
-            case 'pinch_ring': st.undo(); break;
-            case 'pinch_little': st.redo(); break;
-            case 'four_finger': st.requestFocusSelected(); break;
-            case 'both_palms_open': cadNow.requestView('iso'); break;
-            case 'pinky_up': cadNow.setRibbonTab('sketch'); break;
-            case 'call_sign': st.setVoiceOpen(true); break;
-            case 'l_shape': st.setActiveTool('measure_distance'); break;
-            case 'ok_sign': cadNow.toggleSnapFlag('endpoint'); break;
-            case 'rock_sign': {
-              const id = st.selectedIds[0];
-              const obj = id ? st.getActiveWorkspace().objects.find((o) => o.id === id) : undefined;
-              if (obj) st.updateObject(obj.id, { wireframe: !obj.wireframe }, true);
-              break;
-            }
-            case 'swipe_up': cadNow.setPanelOpen('left', true); cadNow.setPanelOpen('right', true); break;
-            case 'swipe_down': cadNow.setPanelOpen('left', false); cadNow.setPanelOpen('right', false); break;
-            case 'cross_index_delete': st.deleteSelected(); st.pushToast('Deleted via confirmed crossed-index gesture.', 'ok'); break;
-            case 'palms_together': {
-              const id = st.selectedIds[0];
-              const obj = id ? st.getActiveWorkspace().objects.find((o) => o.id === id) : undefined;
-              if (obj) st.updateObject(obj.id, { visible: !obj.visible }, true);
-              break;
-            }
-            case 'circle_draw': cadNow.setRibbonTab('sketch'); cadNow.setSketchTool('circle'); break;
-          }
+          executeGestureEvent(snapshot.lastEvent, engineRef.current);
         }
 
         const octx = handOverlayRef.current?.getContext('2d');
@@ -372,6 +366,45 @@ export function App() {
           </div>
 
           <ViewCube />
+
+          {/* Compact unobtrusive CAD HUD state pills for active spatial gestures */}
+          <div className="cad-hud-pills" role="status" aria-live="polite">
+            {cameraZoomPct !== 100 && (
+              <span className="cad-hud-pill tabular">Zoom {cameraZoomPct}%</span>
+            )}
+            {hasExploded && (
+              <button
+                type="button"
+                className="cad-hud-pill cad-hud-pill--btn tabular"
+                onClick={() => useSceneStore.getState().reassembleAssembly()}
+              >
+                Exploded {explodeFactor.toFixed(1)}× · Reassemble
+              </button>
+            )}
+            {isolateSnapshot && (
+              <button
+                type="button"
+                className="cad-hud-pill cad-hud-pill--accent"
+                onClick={() => useSceneStore.getState().showAllObjects()}
+              >
+                Isolate mode · Show all
+              </button>
+            )}
+            {sectionView.enabled && (
+              <span className="cad-hud-pill tabular">
+                Section {sectionView.axis.toUpperCase()} · {sectionView.offset.toFixed(2)} m
+              </span>
+            )}
+            {!showGrid && (
+              <button
+                type="button"
+                className="cad-hud-pill cad-hud-pill--btn"
+                onClick={() => useSceneStore.getState().toggleGridVisibility()}
+              >
+                Grid off
+              </button>
+            )}
+          </div>
 
           <canvas ref={handOverlayRef} className="hand-overlay-canvas" aria-hidden="true" />
           <SketchOverlayCanvas />

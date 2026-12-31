@@ -210,6 +210,11 @@ interface SceneStoreState extends HistoryMeta {
   meshEditMode: MeshEditMode;
   selectedSubElement: SelectedSubElement | null;
   pendingBox: PendingBoxCreation | null;
+  /** Saved original transforms for currently exploded assemblies keyed by groupId -> objectId. */
+  explodedAssemblies: Record<string, Record<string, { position: Vec3; rotation: Vec3; scale: Vec3 }>>;
+  explodeFactor: number;
+  /** Saved visibility snapshot from isolateSelection() so showAllObjects restores intentionally hidden items. */
+  isolateSnapshot: Record<string, boolean> | null;
   activeStrokePoints: Vec3[];
   activeStrokePaused: boolean;
   measurementDraftPoints: Vec3[];
@@ -305,6 +310,12 @@ interface SceneStoreState extends HistoryMeta {
   setSelectedSubElement: (el: SelectedSubElement | null) => void;
   setPendingBox: (pb: PendingBoxCreation | null) => void;
   toggleFlag: (flag: 'showGrid' | 'showAxes' | 'showParticles' | 'showMeasurements') => void;
+  toggleGridVisibility: () => boolean;
+  toggleLockSelected: () => { ok: boolean; locked?: boolean; message: string };
+  explodeAssembly: (groupId?: string, factor?: number) => { ok: boolean; message: string; factor?: number };
+  reassembleAssembly: (groupId?: string) => { ok: boolean; message: string };
+  isolateSelection: () => { ok: boolean; message: string };
+  showAllObjects: () => { ok: boolean; message: string };
   requestFocusSelected: () => void;
 
   // Calibration & UI
@@ -408,6 +419,9 @@ export const useSceneStore = create<SceneStoreState>()(
       meshEditMode: 'vertex',
       selectedSubElement: null,
       pendingBox: null,
+      explodedAssemblies: {},
+      explodeFactor: 1.6,
+      isolateSnapshot: null,
       activeStrokePoints: [],
       activeStrokePaused: false,
       measurementDraftPoints: [],
@@ -1408,6 +1422,272 @@ export const useSceneStore = create<SceneStoreState>()(
       setSelectedSubElement: (selectedSubElement) => set({ selectedSubElement }),
       setPendingBox: (pendingBox) => set({ pendingBox }),
       toggleFlag: (flag) => set((s) => ({ [flag]: !s[flag] } as Partial<SceneStoreState>)),
+
+      toggleGridVisibility: () => {
+        let next = true;
+        set((s) => {
+          next = !s.showGrid;
+          return { showGrid: next };
+        });
+        get().pushToast(next ? 'Grid & precision guides ON.' : 'Grid & precision guides OFF.', 'info');
+        return next;
+      },
+
+      toggleLockSelected: () => {
+        const s = get();
+        const ws = s.getActiveWorkspace();
+        const targets = ws.objects.filter((o) => s.selectedIds.includes(o.id));
+        if (targets.length === 0) {
+          const msg = 'Select an object to lock or unlock.';
+          s.pushToast(msg, 'warn');
+          return { ok: false, message: msg };
+        }
+        const nextLocked = !targets[0].locked;
+        const targetSet = new Set(targets.map((t) => t.id));
+        const afterObjects = ws.objects.map((o) =>
+          targetSet.has(o.id) ? { ...o, locked: nextLocked } : o,
+        );
+        historyManager.execute(
+          new ReplaceSceneObjectsCommand(
+            `${nextLocked ? 'Lock' : 'Unlock'} ${targets.length === 1 ? targets[0].name : `${targets.length} objects`}`,
+            ws.objects,
+            afterObjects,
+            s.selectedIds,
+            s.selectedIds,
+          ),
+          createCtx(),
+        );
+        syncHistoryMeta();
+        const msg = nextLocked
+          ? `Locked ${targets.length === 1 ? targets[0].name : `${targets.length} objects`}.`
+          : `Unlocked ${targets.length === 1 ? targets[0].name : `${targets.length} objects`}.`;
+        get().pushToast(msg, 'info');
+        return { ok: true, locked: nextLocked, message: msg };
+      },
+
+      explodeAssembly: (explicitGroupId, factor = 1.6) => {
+        const s = get();
+        const ws = s.getActiveWorkspace();
+        let group = explicitGroupId
+          ? ws.objects.find((o) => o.id === explicitGroupId && o.kind === 'group')
+          : ws.objects.find((o) => s.selectedIds.includes(o.id) && o.kind === 'group');
+        // Allow triggering when a child of a group is selected
+        if (!group && !explicitGroupId && s.selectedIds.length > 0) {
+          const sel = ws.objects.find((o) => o.id === s.selectedIds[0]);
+          if (sel?.parentId) {
+            group = ws.objects.find((o) => o.id === sel.parentId && o.kind === 'group');
+          }
+        }
+        if (!group) {
+          const msg = 'Select a group or assembly to explode.';
+          s.pushToast(msg, 'warn');
+          return { ok: false, message: msg };
+        }
+        if (s.explodedAssemblies[group.id]) {
+          const msg = `"${group.name}" is already exploded.`;
+          s.pushToast(msg, 'info');
+          return { ok: false, message: msg, factor: s.explodeFactor };
+        }
+        const children = ws.objects.filter((o) => o.parentId === group!.id);
+        if (children.length === 0) {
+          const msg = `"${group.name}" has no components to explode.`;
+          s.pushToast(msg, 'warn');
+          return { ok: false, message: msg };
+        }
+        const safeFactor = Math.max(0.25, Math.min(4.0, factor));
+        // Compute centroid of direct children in parent-local coordinates
+        let cx = 0, cy = 0, cz = 0;
+        for (const c of children) {
+          cx += c.position[0]; cy += c.position[1]; cz += c.position[2];
+        }
+        cx /= children.length; cy /= children.length; cz /= children.length;
+
+        const saved: Record<string, { position: Vec3; rotation: Vec3; scale: Vec3 }> = {};
+        const moved = new Map<string, Vec3>();
+        children.forEach((c, idx) => {
+          if (c.locked) return;
+          saved[c.id] = { position: [...c.position], rotation: [...c.rotation], scale: [...c.scale] };
+          let dx = c.position[0] - cx;
+          let dy = c.position[1] - cy;
+          let dz = c.position[2] - cz;
+          let len = Math.hypot(dx, dy, dz);
+          if (len < 1e-4) {
+            // Deterministic fallback radial direction for components seated right at the center
+            const ang = idx * 2.399963; // golden angle
+            dx = Math.cos(ang);
+            dy = (idx % 3 === 0 ? 0.55 : idx % 3 === 1 ? 0.15 : -0.35);
+            dz = Math.sin(ang);
+            len = Math.hypot(dx, dy, dz) || 1;
+          }
+          const push = Math.max(0.45, len) * safeFactor;
+          moved.set(c.id, [
+            c.position[0] + (dx / len) * push,
+            c.position[1] + (dy / len) * push,
+            c.position[2] + (dz / len) * push,
+          ]);
+        });
+
+        if (Object.keys(saved).length === 0) {
+          const msg = `All components inside "${group.name}" are locked.`;
+          s.pushToast(msg, 'warn');
+          return { ok: false, message: msg };
+        }
+
+        const afterObjects = ws.objects.map((o) => {
+          const pos = moved.get(o.id);
+          return pos ? { ...o, position: pos } : o;
+        });
+        historyManager.execute(
+          new ReplaceSceneObjectsCommand(
+            `Explode ${group.name}`,
+            ws.objects,
+            afterObjects,
+            s.selectedIds,
+            s.selectedIds,
+          ),
+          createCtx(),
+        );
+        set((prev) => ({
+          explodedAssemblies: { ...prev.explodedAssemblies, [group!.id]: saved },
+          explodeFactor: safeFactor,
+        }));
+        syncHistoryMeta();
+        const msg = `Exploded "${group.name}" (${Object.keys(saved).length} parts, ${safeFactor.toFixed(1)}×).`;
+        get().pushToast(msg, 'ok');
+        return { ok: true, message: msg, factor: safeFactor };
+      },
+
+      reassembleAssembly: (explicitGroupId) => {
+        const s = get();
+        const ws = s.getActiveWorkspace();
+        const explodedIds = Object.keys(s.explodedAssemblies);
+        if (explodedIds.length === 0) {
+          const msg = 'No assembly is currently exploded.';
+          s.pushToast(msg, 'info');
+          return { ok: false, message: msg };
+        }
+        const targetId =
+          explicitGroupId && s.explodedAssemblies[explicitGroupId]
+            ? explicitGroupId
+            : s.selectedIds.find((id) => Boolean(s.explodedAssemblies[id])) ?? explodedIds[0];
+        const saved = s.explodedAssemblies[targetId];
+        if (!saved) {
+          const msg = 'Selected assembly is not exploded.';
+          s.pushToast(msg, 'info');
+          return { ok: false, message: msg };
+        }
+        const group = ws.objects.find((o) => o.id === targetId);
+        const afterObjects = ws.objects.map((o) => {
+          const orig = saved[o.id];
+          if (!orig) return o;
+          return {
+            ...o,
+            position: [...orig.position] as Vec3,
+            rotation: [...orig.rotation] as Vec3,
+            scale: [...orig.scale] as Vec3,
+          };
+        });
+        historyManager.execute(
+          new ReplaceSceneObjectsCommand(
+            `Reassemble ${group?.name ?? 'assembly'}`,
+            ws.objects,
+            afterObjects,
+            s.selectedIds,
+            s.selectedIds,
+          ),
+          createCtx(),
+        );
+        set((prev) => {
+          const next = { ...prev.explodedAssemblies };
+          delete next[targetId];
+          return { explodedAssemblies: next };
+        });
+        syncHistoryMeta();
+        const msg = `Reassembled "${group?.name ?? 'assembly'}".`;
+        get().pushToast(msg, 'ok');
+        return { ok: true, message: msg };
+      },
+
+      isolateSelection: () => {
+        const s = get();
+        const ws = s.getActiveWorkspace();
+        if (s.selectedIds.length === 0) {
+          const msg = 'Select an object or group to isolate.';
+          s.pushToast(msg, 'warn');
+          return { ok: false, message: msg };
+        }
+        const keep = new Set<string>(s.selectedIds);
+        // Keep descendants & ancestor groups of selected items visible
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const o of ws.objects) {
+            if (o.parentId && keep.has(o.parentId) && !keep.has(o.id)) {
+              keep.add(o.id);
+              changed = true;
+            }
+          }
+        }
+        for (const id of [...keep]) {
+          let cur = ws.objects.find((o) => o.id === id);
+          while (cur?.parentId) {
+            keep.add(cur.parentId);
+            cur = ws.objects.find((o) => o.id === cur!.parentId);
+          }
+        }
+
+        const snapshot: Record<string, boolean> = s.isolateSnapshot ?? {};
+        if (!s.isolateSnapshot) {
+          for (const o of ws.objects) {
+            snapshot[o.id] = o.visible;
+          }
+        }
+        const afterObjects = ws.objects.map((o) => ({
+          ...o,
+          visible: keep.has(o.id) ? true : false,
+        }));
+        historyManager.execute(
+          new ReplaceSceneObjectsCommand(
+            'Isolate selection',
+            ws.objects,
+            afterObjects,
+            s.selectedIds,
+            s.selectedIds,
+          ),
+          createCtx(),
+        );
+        set({ isolateSnapshot: snapshot });
+        syncHistoryMeta();
+        const msg = `Isolate mode: showing ${keep.size} item${keep.size === 1 ? '' : 's'}.`;
+        get().pushToast(msg, 'info');
+        return { ok: true, message: msg };
+      },
+
+      showAllObjects: () => {
+        const s = get();
+        const ws = s.getActiveWorkspace();
+        const snap = s.isolateSnapshot;
+        const afterObjects = ws.objects.map((o) => ({
+          ...o,
+          visible: snap ? (snap[o.id] ?? true) : true,
+        }));
+        historyManager.execute(
+          new ReplaceSceneObjectsCommand(
+            snap ? 'Exit isolate mode' : 'Show all objects',
+            ws.objects,
+            afterObjects,
+            s.selectedIds,
+            s.selectedIds,
+          ),
+          createCtx(),
+        );
+        set({ isolateSnapshot: null });
+        syncHistoryMeta();
+        const msg = snap ? 'Exited isolate mode (restored visibility).' : 'All objects shown.';
+        get().pushToast(msg, 'ok');
+        return { ok: true, message: msg };
+      },
+
       requestFocusSelected: () => set((s) => ({ focusCounter: s.focusCounter + 1 })),
 
       updateCalibration: (patch) => {

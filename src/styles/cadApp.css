@@ -1194,5 +1194,141 @@ input[type='range'] {
   color: var(--error);
   font-weight: 500;
 }
+.pill-new {
+  margin-left: 6px;
+  padding: 1px 5px;
+  font-size: 10px;
+  border-radius: 2px;
+  background: var(--selection-soft);
+  color: var(--selection);
+  font-weight: 600;
+}
+.pill-neutral,
+.pill-ok,
+.pill-muted {
+  padding: 1px 5px;
+  font-size: 10px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  background: var(--panel-bg);
+  font-weight: 500;
+}
+.pill-ok {
+  border-color: rgba(30, 126, 78, 0.35);
+  color: var(--ok);
+  background: rgba(30, 126, 78, 0.08);
+}
 .text-err { color: var(--error); }
 .text-ok { color: var(--ok); }
+
+/* New Gestures (10) tab */
+.new-gestures-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 8px;
+}
+@media (max-width: 680px) {
+  .new-gestures-grid { grid-template-columns: 1fr; }
+}
+.new-gesture-card {
+  transition: border-color 120ms ease;
+}
+.new-gesture-card.is-live {
+  border-color: var(--selection);
+  box-shadow: 0 0 0 1px var(--selection);
+}
+.ng-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.gesture-diagram {
+  flex-shrink: 0;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--panel-bg);
+}
+.ng-head {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ng-id {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.ng-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+.ng-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin: 4px 0 6px;
+}
+.ng-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.practice-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--selection);
+  border-radius: var(--r-sm);
+  background: var(--selection-soft);
+  font-size: 12px;
+}
+
+/* Compact viewport HUD status pills */
+.cad-hud-pills {
+  position: absolute;
+  top: 52px;
+  left: 12px;
+  z-index: 16;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+}
+.cad-hud-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--panel-elevated);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+.cad-hud-pill--btn {
+  cursor: pointer;
+}
+.cad-hud-pill--btn:hover,
+.cad-hud-pill--accent:hover {
+  border-color: var(--selection);
+}
+.cad-hud-pill--accent {
+  cursor: pointer;
+  border-color: var(--selection);
+  background: var(--selection-soft);
+  color: var(--selection);
+  font-weight: 600;
+}

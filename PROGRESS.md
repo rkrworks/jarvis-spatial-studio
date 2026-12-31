@@ -1,68 +1,64 @@
-# PROGRESS.md — JARVIS Spatial Studio CAD-Grade Upgrade
+# PROGRESS.md — JARVIS Spatial Studio
 
 Statuses: `done` | `partial` | `not started`
 
-## Phase 0: Foundations
+## Phase 0 & 1 Summary (CAD Foundations & Bug Fixes)
+- **Foundations (`F1–F5`, `S0`):** Command-based history (`src/scene/history.ts`), selective Zustand sync (`geometryRevision`), nested `THREE.Group` scene graph (`src/scene/sceneGraph.ts`), split viewport (`viewportEngine.ts` / `viewportPicking.ts` / `viewportOverlays.ts` / `tools.ts`), adopted OpenCascade B-Rep kernel (`replicad@1.2.2` + `replicad-opencascadejs@1.2.1` lazy Web Worker), schema v1→v2 migrations.
+- **Bugs (`B1–B30`):** All 30 fixed with failing-test-first coverage (`src/tests/phase1-bugs.test.ts`).
+- **Bug `B31`:** Unmirrored Left/Right handedness requires physical webcam verification.
+- **UI Redesign (Phase 2) & CAD Features (Phase 3):** Calm light-first CAD workspace (`#F3F4F5` / `#D9DDE1` / `#1668C5` / `#E08A00`), dark toggle, IBM Plex Sans + tabular Mono, ViewCube, Model Tree, Properties, parametric Timeline, Sketch mode, STL/STEP I/O, Section View, Gesture Lab.
+- **Pinch Note (`63c8747`):** Strict `2.0 cm` `worldLandmarks` gate was **rolled back after real webcam testing** showed live touches exceeded `2.0 cm`. Working `4fca90a` ratio pinch (`0.42` enter / `0.58` exit, Priority 1, `jarvis_spatial_calibration_v3`) is active. Live `3D cm` readout remains visible in the debug overlay.
 
-| ID | Item | Status | Notes |
-| --- | --- | --- | --- |
-| F1 | Command-based history (do, undo, merge, transactions) | done | `src/scene/history.ts`; unit tested |
-| F2 | Selective rendering sync (`geometryRevision`, slice subs) | done | `subscribeWithSelector` + targeted slice subscriptions; zero `JSON.stringify` |
-| F3 | Real scene graph (nested `THREE.Group`s + shared world matrix) | done | `src/scene/sceneGraph.ts` used by render, pick, metrics, CSG, export |
-| F4 | Input state machine & split viewport architecture | done | Split into `viewportEngine.ts`, `viewportPicking.ts`, `viewportOverlays.ts`, `tools.ts` |
-| F5 | Geometry kernel evaluation & adoption | done | **Adopted `replicad@1.2.2` + `replicad-opencascadejs@1.2.1`** (`public/cad/replicad_single.wasm`, lazy Web Worker `src/kernel/cadWorker.ts`). Verified in both Vitest (`1.27s`) and Chrome E2E (`Built B-Rep solid (29 faces, 63 edges).`). |
-| S0 | Schema versioning & migrations (v1 → v2) | done | `src/scene/migrations.ts` + strict import validator |
+## Complete 42-Gesture Audit Table
 
-## Phase 1: Bug fixes (`B1–B31`)
+| # | Gesture ID | Type | Actual Application Action | Status | Known Conflicts / Notes | Manual Webcam Test |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `point` | pose | Move cursor & hover highlight | done | Clean | Required |
+| 2 | `pinch` | continuous | Select, grab, place, draw (ratio `0.42/0.58`) | done | Priority 1 overlaps curled fist/pinky_up/call_sign in synth matrix | Verified working on user webcam (rollback `63c8747`) |
+| 3 | `double_pinch` | motion | Activate `edit_mesh` mode | done | Clean (450 ms window) | Required |
+| 4 | `pinch_middle` | pose | Open quick command / voice menu | done | Uses same ratio pinch | Required |
+| 5 | `pinch_ring` | pose | Undo (`store.undo()`) | done | Uses same ratio pinch | Required |
+| 6 | `pinch_little` | pose | Redo (`store.redo()`) | done | Uses same ratio pinch | Required |
+| 7 | `fist` | pose | Grab / move body (also 3D `isFist` flag) | partial (real cam) | Under Priority-1 ratio pinch, index curl may trigger `pinch` | Required |
+| 8 | `fist_twist` | motion | Rotate selection (`fist` + roll delta) | partial (real cam) | Same fist/pinch note | Required |
+| 9 | `open_palm` | pose | Cancel active tool / release / finish stroke | done | Suppressed when both palms open | Required |
+| 10 | `thumbs_up` | pose | Confirm pending destructive action / toast | done | Clean | Required |
+| 11 | `thumbs_down` | pose | Reject preview / clear pending box or stroke | done | Clean | Required |
+| 12 | `two_finger` | continuous | Pan pose (distinct from tripod `lock_selection`) | partial (wired in classifier) | Dedicated drag-pan delta pending hardware tuning | Required |
+| 13 | `three_finger` | continuous | Orbit pose (distinct from tripod `lock_selection`) | partial (wired in classifier) | Dedicated drag-orbit delta pending hardware tuning | Required |
+| 14 | `four_finger` | pose | Zoom to fit (`requestFocusSelected()`) | done | Clean | Required |
+| 15 | `l_shape` | pose | Activate `measure_distance` tool | done | Clean | Required |
+| 16 | `ok_sign` | pose | Toggle endpoint/vertex snapping | partial (real cam) | Priority-1 ratio pinch may match `pinch` first | Required |
+| 17 | `pinky_up` | pose | Activate Sketch ribbon tab | partial (real cam) | Curled index may match ratio pinch | Required |
+| 18 | `rock_sign` | pose | Toggle wireframe on selected object | done | Clean | Required |
+| 19 | `call_sign` | pose | Open Voice / command search | partial (real cam) | Curled index may match ratio pinch | Required |
+| 20 | `swipe_left` / `swipe_right` | motion | Previous / next tool in cycle | done | Suppressed when 2 hands open | Required |
+| 21 | `swipe_up` / `swipe_down` | motion | Show / hide side panels | done | Suppressed when 2 hands open | Required |
+| 22 | `circle_draw` | motion | Switch to Sketch + Circle tool | done | Clean (~300° winding check) | Required |
+| 23 | `push_in` | motion | Press-pull inward (`extrudeSelected(-0.08)`) | done | Uses palm size growth rate | Required |
+| 24 | `pull_out` | motion | Extrude outward (`extrudeSelected(+0.08)`) | done | Uses palm size shrink rate | Required |
+| 25 | `two_hand_scale` | continuous | Scale selected object OR zoom camera (no selection) | done | Distinct from two-index zoom | Required |
+| 26 | `two_hand_rotate` | continuous | Rotate selected object OR orbit camera | done | Distinct from two-index zoom | Required |
+| 27 | `two_hand_pan` | continuous | Move selected object OR pan camera | done | Distinct from two-index zoom | Required |
+| 28 | `both_palms_open` | pose | Reset view to isometric + refresh zoom % | done | Suppressed when palms sweep outward (`show_all_objects`) | Required |
+| 29 | `both_fists_apart` | motion | Alias routed cleanly to `explodeAssembly()` | done | No duplicate explosion | Required |
+| 30 | `both_l_frame` | pose | Box-select mode hint | done | Suppressed when one hand pulls back (`section_view_toggle`) | Required |
+| 31 | `palms_together` | pose | Toggle visibility of selected object | done | Requires palm distance `< 0.16` | Required |
+| 32 | `cross_index_delete` | pose | Delete selected (requires `thumbs_up` confirmation!) | done | Destructive confirmation enforced | Required |
+| **33** | **`camera_zoom_in`** | **continuous** | **Zoom camera IN (two index tips closer)** | **done (synth)** | **Zero jump on arm; dead zone; never scales objects** | **Required** |
+| **34** | **`camera_zoom_out`** | **continuous** | **Zoom camera OUT (two index tips apart)** | **done (synth)** | **Mutually exclusive with zoom in** | **Required** |
+| **35** | **`explode_assembly`** | **motion** | **Explode selected group radially (1 undo tx)** | **done (synth)** | **Uses true 3D `isFist` flag; preserves exact transforms** | **Required** |
+| **36** | **`reassemble_assembly`** | **motion** | **Reassemble exploded group to exact transforms (1 undo tx)** | **done (synth)** | **Context-gated to `assembly_explode`** | **Required** |
+| **37** | **`duplicate_flick`** | **motion** | **Duplicate selection / full group on pinch-up-flick release** | **done (synth)** | **Normal drag never triggers** | **Required** |
+| **38** | **`isolate_selection`** | **pose** | **Isolate selection; save visibility snapshot (1 undo tx)** | **done (synth)** | **Priority over 1-hand `open_palm`** | **Required** |
+| **39** | **`show_all_objects`** | **motion** | **Restore saved visibility snapshot (or show all)** | **done (synth)** | **Requires outward reveal motion; distinct from `both_palms_open`** | **Required** |
+| **40** | **`section_view_toggle`** | **motion** | **Toggle existing CAD cutting plane (preserves axis/offset)** | **done (synth)** | **Requires single-hand depth delta; distinct from `both_l_frame`** | **Required** |
+| **41** | **`lock_selection`** | **pose** | **Toggle object lock state (store-enforced, 1 undo tx)** | **done (synth)** | **Tripod thumb-extended distinct from `three_finger` orbit** | **Required** |
+| **42** | **`toggle_precision_grid`** | **motion** | **Toggle floor grid visibility only (preserves snaps)** | **done (synth)** | **Stationary wrist flip `facing` sign change** | **Required** |
 
-| ID | Item | Status | Notes |
-| --- | --- | --- | --- |
-| B1–B30 | All 30 code/reproduced bugs | done | Failing tests written first (`src/tests/phase1-bugs.test.ts` — 14/15 failed before fixes, 15/15 green after). Full fix list committed in `a4e1f5d`. |
-| B31 | Verify unmirrored Left/Right handedness on real webcam | partial (blocked: no physical webcam in headless env) | **Manual test:** Disable Mirror webcam feed, raise real Left hand, confirm HUD shows `Left`. |
-
-## Phase 2: Complete CAD UI Redesign
-
-| Item | Status | Notes |
-| --- | --- | --- |
-| Light default CAD palette (`#F3F4F5` / `#D9DDE1` / `#1F262D` / `#1668C5` / `#E08A00` / `#B3261E`) + Dark theme | done | `src/styles/cadTokens.css`, `src/styles/cadApp.css`, toggle verified in screenshots |
-| Self-hosted IBM Plex Sans + Mono (tabular figures) | done | `@fontsource/ibm-plex-sans` & `@fontsource/ibm-plex-mono` bundled locally |
-| Remove particles, scan lines, glows, pulsing grid | done | Replaced with satin PBR `MeshStandardMaterial` + 3-point studio lighting + `THREE.GridHelper` (`src/rendering/cadMaterials.ts`) |
-| Resizable/collapsible Model tree, ViewCube, viewport, Properties, Timeline layout | done | Verified cleanly at `1440×900` and `1280×720` with zero overflow |
-| Static mock & live screenshots in `docs/ui/` | done | `docs/ui/cad-mock.html`, `docs/ui/cad-light-1440.png`, `docs/ui/cad-dark-section.png` |
-| Small movable camera preview hidden until camera is on | done | `src/ui/MovableCameraPip.tsx` |
-
-## Phase 3: 10 CAD Features
-
-| # | Feature | Status | Notes |
-| --- | --- | --- | --- |
-| 1 | Sketch mode on any plane/face (line, rect, circle, arc, trim) | done | `src/sketch/sketchEngine.ts` + `src/ui/SketchOverlayCanvas.tsx`; unit tested |
-| 2 | Precise snapping & typed lengths/angles | done | Endpoint, midpoint, centre, intersection snaps + live length/angle inputs |
-| 3 | Press-pull & extrude (add/cut/new with live preview) | done | Connected to OpenCascade worker `sketch_extrude` (`fuse` / `cut` / `new`) |
-| 4 | Fillet & chamfer on selected edges | done | Real OpenCascade B-Rep fillet & chamfer features (`cadWorker.ts`), verified in Vitest + Chrome |
-| 5 | Better selection (hover highlight, box select, body/face/edge filters) | done | `#E08A00` hover pre-highlight, Shift+drag window/crossing box select, `Body | Face | Edge` filter |
-| 6 | CAD navigation (ViewCube, standard views, zoom to cursor, zoom to fit, orbit pivot) | done | `src/ui/ViewCube.tsx`, keys `1/2/3/4/F`, cursor wheel zoom, double-click orbit pivot |
-| 7 | Editable parametric timeline | done | `src/ui/TimelineBar.tsx` + feature editor in `PropertiesPanel.tsx` (edit, suppress, delete, regenerate) |
-| 8 | File exchange (STL & STEP export/import) | done | `src/geometry/stlIO.ts` (binary/ASCII STL, unit tested) + OpenCascade STEP AP214 export/import |
-| 9 | Section view with draggable cutting plane | done | `THREE.Plane` local clipping + X/Y/Z axis & offset slider; verified visually in `cad-dark-section.png` |
-| 10 | Reliable hand control (guided calibration & pre-commit feedback) | partial (needs real webcam) | 3-step guided calibration wizard + metric v2 pinch + Gesture Lab + pre-commit progress ring & action badge implemented; physical webcam verification requires real hardware camera |
-
-## Gesture Upgrade (`jarvis-gesture-prompt.md`)
-
-| Part | Item | Status | Notes |
-| --- | --- | --- | --- |
-| Part 1 | Pinch detection (rolled back to responsive ratio mode `v3`) | done (rolled back after real webcam test) | Strict `2.0 cm` `worldLandmarks` gate + 3-frame wait blocked real touches on live webcam (`R · Open palm` while fingers visually touched). Restored working `4fca90a` ratio pinch (`0.42` enter / `0.58` exit, Priority 1 immediate pinch, slider `0.22–0.70`, storage bumped to `jarvis_spatial_calibration_v3` clearing `v1`/`v2`). 3D cm distance remains visible in the debug overlay for diagnostics. Known trade-off: Priority-1 ratio pinch overlaps curled-index poses (`fist`, `pinky_up`, `call_sign`, `ok_sign`) — synthetic confusion accuracy `76.5%`. |
-| Part 1 | Live pinch debug overlay & per-hand calibration helper | done | Toggleable on camera PiP (`showPinchDebug`); displays live 3D cm + ratio + state |
-| Part 2 | Unified 32-gesture classifier (24 one-hand + 8 two-hand) | done (core + unit tests) / partial (real webcam) | Scoring adapted from MIT `open-source-hands` (`THIRD_PARTY_NOTICES.md`). Clear-winner margin, enter/exit hysteresis, hold times, cooldowns, context gating (`idle`/`dragging`/`sketching`), destructive confirm (`cross_index_delete` → `thumbs_up`). |
-| Part 2 | Gesture Lab (live scores, confusion table, remap/disable, tutorial in groups of 5) | done | `src/ui/GestureLabModal.tsx` accessible from Top Bar `Gestures` button & Properties panel |
-
-## Verification Summary
+## Latest Verification
 - `tsc --noEmit`: exit `0`
-- `vitest run`: **8/8 test files, 49/49 tests passed** (includes real OpenCascade B-Rep extrude/cut/fillet/STEP test and binary STL round-trip)
-- `vite build`: exit `0` (`5.95s`, lazy `cadWorker-*.js` + `replicad_single.wasm` 7.2 MB gzip)
-- Production headless Chrome E2E (`http://127.0.0.1:4173/`, fresh browser profile):
-  - `lightTheme: "#F3F4F5"`, `initialObjects: 3`, `timelineSteps: 3`, `overflow1280: false`
-  - `kernelToast: "Built B-Rep solid (29 faces, 63 edges)."`, `afterKernelObjects: 4`
-  - `consoleErrors: []`, `failedRequests: []`
-  - Polish verified visually in `cad-light-1440.png`, `cad-brep-solid.png`, and `cad-dark-section.png` (clean toast placement, smooth `Collar Ring` torus edges, `CAD Body 1` offset cleanly at `x = 240 cm`).
-  - Note: Software WebGL (SwiftShader) reports ~11–28 FPS on CPU; hardware Intel Iris Xe GPU should be benchmarked directly in Chrome for the 100-object / 500k-triangle target.
-  - Note: Full interactive browser round-trip (`sketch click → extrude → fillet → edit → export → re-import`) and B-Rep face/edge sub-entity picking are verified piecewise (Vitest kernel/sketch/STL tests + Chrome B-Rep rebuild/sketch/section checks), not yet as one single chained browser script.
+- `vitest run`: **10/10 test files, 71/71 tests passed** (`1.84s`; includes all 13 new gesture & store undo/redo tests, 9 pinch/42-gesture catalog tests, B-Rep kernel test, STL round-trip, Phase 0/1 tests)
+- `vite build`: exit `0` (`6.16s`)
+- Synthetic single-hand confusion summary (under restored Priority-1 ratio pinch `0.42/0.58`): `76.5%` (curled-index poses `fist`, `pinky_up`, `call_sign`, `ok_sign` overlap ratio pinch; `explode_assembly`/`reassemble_assembly` bypass this cleanly via true 3D `isFist` curl).
+- All 10 new gestures and updated 32-gesture actions are marked pending physical webcam verification.

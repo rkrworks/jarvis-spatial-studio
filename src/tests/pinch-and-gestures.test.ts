@@ -89,11 +89,12 @@ describe('Rolled-back responsive ratio pinch detection (v3)', () => {
   });
 });
 
-describe('Part 2: 32-gesture catalog, confusion matrix, context gating & confirmation', () => {
-  it('registers all 32 gestures in groups of 5 for the tutorial', () => {
-    expect(GESTURE_CATALOG.length).toBe(32);
-    expect(GESTURE_CATALOG.filter((g) => g.category === 'one_hand').length).toBe(24);
-    expect(GESTURE_CATALOG.filter((g) => g.category === 'two_hand').length).toBe(8);
+describe('Part 2: 42-gesture catalog (32 existing + 10 new), confusion matrix, context gating & confirmation', () => {
+  it('registers all 42 gestures (25 one-hand + 17 two-hand) across tutorial groups 1–9', () => {
+    expect(GESTURE_CATALOG.length).toBe(42);
+    expect(GESTURE_CATALOG.filter((g) => g.isNew).length).toBe(10);
+    expect(GESTURE_CATALOG.filter((g) => !g.isNew && g.category === 'one_hand').length).toBe(24);
+    expect(GESTURE_CATALOG.filter((g) => !g.isNew && g.category === 'two_hand').length).toBe(8);
   });
 
   it('evaluates pose confusion matrix across angles and both hands', () => {

@@ -51,7 +51,14 @@ export interface TrackedHand {
   occluded: boolean;
 }
 
-export type GestureContext = 'idle' | 'dragging' | 'sketching';
+export type GestureContext =
+  | 'idle'
+  | 'selecting'
+  | 'dragging'
+  | 'sketching'
+  | 'measuring'
+  | 'section_view'
+  | 'assembly_explode';
 
 export type GestureName =
   | 'none'
@@ -89,7 +96,18 @@ export type GestureName =
   | 'both_fists_apart'
   | 'both_l_frame'
   | 'palms_together'
-  | 'cross_index_delete';
+  | 'cross_index_delete'
+  // 10 new spatial modelling & camera gestures
+  | 'camera_zoom_in'
+  | 'camera_zoom_out'
+  | 'explode_assembly'
+  | 'reassemble_assembly'
+  | 'duplicate_flick'
+  | 'isolate_selection'
+  | 'show_all_objects'
+  | 'section_view_toggle'
+  | 'lock_selection'
+  | 'toggle_precision_grid';
 
 export interface GestureEvent {
   id: number;
@@ -144,6 +162,10 @@ export interface GestureSnapshot {
   dominantGesture: GestureName;
   context?: GestureContext;
   twoHand: TwoHandRelation | null;
+  /** Continuous baseline-relative camera zoom velocity delta (>0 zoom in, <0 zoom out). */
+  cameraZoomDelta?: number;
+  /** Optional preview state for section plane or explosion factor before commit. */
+  previewCue?: { kind: 'zoom' | 'explode' | 'section' | 'isolate' | 'grid' | 'lock'; label: string } | null;
   lastEvent: GestureEvent | null;
   pendingConfirm?: PendingGestureConfirm | null;
 }

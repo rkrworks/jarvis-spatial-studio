@@ -11,8 +11,10 @@ import {
 } from '../gestures/syntheticClips';
 import { useSceneStore } from '../scene/sceneStore';
 import { useCadStore } from '../scene/cadStore';
+import { GestureDiagram } from './GestureDiagram';
 
-type LabTab = 'pinch' | 'scores' | 'remap' | 'tutorial';
+type LabTab = 'new' | 'pinch' | 'scores' | 'remap' | 'tutorial';
+type CatalogFilter = 'all' | 'one_hand' | 'two_hand' | 'motion';
 
 interface GestureLabModalProps {
   snapshotRef: React.RefObject<GestureSnapshot | null>;
@@ -26,10 +28,12 @@ export function GestureLabModal({ snapshotRef }: GestureLabModalProps) {
   const updateCalibration = useSceneStore((s) => s.updateCalibration);
   const resetCalibration = useSceneStore((s) => s.resetCalibration);
 
-  const [tab, setTab] = useState<LabTab>('pinch');
+  const [tab, setTab] = useState<LabTab>('new');
   const [liveSnap, setLiveSnap] = useState<GestureSnapshot | null>(null);
   const [filterText, setFilterText] = useState('');
-  const [tutorialGroup, setTutorialGroup] = useState(1);
+  const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>('all');
+  const [practiceId, setPracticeId] = useState<string | null>(null);
+  const [tutorialGroup, setTutorialGroup] = useState(8);
 
   // Per-hand 2s touching + 2s 1cm apart calibration state
   const [calHand, setCalHand] = useState<Handedness>('Right');
@@ -107,11 +111,16 @@ export function GestureLabModal({ snapshotRef }: GestureLabModalProps) {
 
   const filteredCatalog = useMemo(() => {
     const q = filterText.trim().toLowerCase();
-    if (!q) return GESTURE_CATALOG;
-    return GESTURE_CATALOG.filter(
-      (g) => g.name.toLowerCase().includes(q) || g.defaultAction.toLowerCase().includes(q) || g.id.includes(q),
-    );
-  }, [filterText]);
+    return GESTURE_CATALOG.filter((g) => {
+      if (catalogFilter === 'one_hand' && g.category !== 'one_hand') return false;
+      if (catalogFilter === 'two_hand' && g.category !== 'two_hand') return false;
+      if (catalogFilter === 'motion' && g.recognitionType !== 'motion') return false;
+      if (!q) return true;
+      return g.name.toLowerCase().includes(q) || g.defaultAction.toLowerCase().includes(q) || g.id.includes(q);
+    });
+  }, [filterText, catalogFilter]);
+
+  const newGestures = useMemo(() => GESTURE_CATALOG.filter((g) => g.isNew), []);
 
   const groupItems = useMemo(
     () => GESTURE_CATALOG.filter((g) => g.tutorialGroup === tutorialGroup),
@@ -126,7 +135,7 @@ export function GestureLabModal({ snapshotRef }: GestureLabModalProps) {
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Gesture Lab">
       <div className="modal-card modal-card--wide">
         <div className="modal-card__head">
-          <h2>Gesture Lab — Metric Pinch, Scores &amp; 32-Gesture Config</h2>
+          <h2>Gesture Lab — 42 Gestures, Calibration &amp; Practice</h2>
           <button type="button" className="icon-xs" onClick={() => setOpen(false)} aria-label="Close gesture lab">
             <X size={16} />
           </button>
@@ -135,10 +144,11 @@ export function GestureLabModal({ snapshotRef }: GestureLabModalProps) {
         <div className="lab-tabs" role="tablist">
           {(
             [
+              ['new', 'New Gestures (10)'],
               ['pinch', 'Pinch & Calibration'],
               ['scores', 'Live Scores & Confusion'],
-              ['remap', 'All 32 · Remap / Toggle'],
-              ['tutorial', 'Tutorial (Groups of 5)'],
+              ['remap', 'All 42 · Remap / Toggle'],
+              ['tutorial', 'Tutorial (9 Groups)'],
             ] as Array<[LabTab, string]>
           ).map(([id, label]) => (
             <button
@@ -155,6 +165,83 @@ export function GestureLabModal({ snapshotRef }: GestureLabModalProps) {
         </div>
 
         <div className="modal-card__body">
+          {tab === 'new' && (
+            <div className="lab-stack">
+              {practiceId && (
+                <div className="practice-banner">
+                  <span>
+                    Practice mode: <strong>{GESTURE_CATALOG.find((g) => g.id === practiceId)?.name}</strong> · Live status:{' '}
+                    <strong className="mono">{liveSnap?.dominantGesture ?? 'none'}</strong>
+                    {liveSnap?.dominantGesture === practiceId ? ' — RECOGNISED' : ''}
+                  </span>
+                  <button type="button" className="cad-btn cad-btn--sm" onClick={() => setPracticeId(null)}>
+                    Exit practice
+                  </button>
+                </div>
+              )}
+              <div className="new-gestures-grid">
+                {newGestures.map((g) => {
+                  const enabled = !calibration.disabledGestures.includes(g.id);
+                  const liveActive = liveSnap?.dominantGesture === g.id;
+                  const score = domHand?.scores?.[g.id] ?? (liveActive ? 1 : 0);
+                  return (
+                    <div key={g.id} className={`lab-card new-gesture-card ${liveActive ? 'is-live' : ''}`}>
+                      <div className="ng-top">
+                        <GestureDiagram gesture={g.id} />
+                        <div className="ng-head">
+                          <strong>{g.name}</strong>
+                          <code className="ng-id">{g.id}</code>
+                          <div className="ng-badges">
+                            <span className="pill-neutral">{g.category === 'one_hand' ? '1 hand' : '2 hands'}</span>
+                            <span className="pill-neutral">{g.recognitionType}</span>
+                            <span className="pill-ok">Synth PASS</span>
+                            <span className="pill-muted">Cam pending</span>
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={enabled}
+                          aria-label={`Enable ${g.name}`}
+                          onChange={() => {
+                            const next = enabled
+                              ? [...calibration.disabledGestures, g.id]
+                              : calibration.disabledGestures.filter((id) => id !== g.id);
+                            updateCalibration({ disabledGestures: next });
+                          }}
+                        />
+                      </div>
+                      <p className="hint-text" style={{ margin: '4px 0' }}>{g.hint}</p>
+                      <div className="ng-meta mono">
+                        <span>Hold {g.holdMs}ms · CD {g.cooldownMs}ms</span>
+                        <span>Score {score.toFixed(2)}</span>
+                      </div>
+                      <div className="ng-actions">
+                        <input
+                          type="text"
+                          className="lab-remap-input"
+                          value={calibration.gestureRemap[g.id] ?? g.defaultAction}
+                          aria-label={`Remap action for ${g.name}`}
+                          onChange={(e) =>
+                            updateCalibration({
+                              gestureRemap: { ...calibration.gestureRemap, [g.id]: e.target.value },
+                            })
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="cad-btn cad-btn--sm"
+                          onClick={() => setPracticeId(g.id)}
+                        >
+                          Practice
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {tab === 'pinch' && (
             <div className="lab-stack">
               <div className="lab-grid-2">
@@ -405,19 +492,33 @@ export function GestureLabModal({ snapshotRef }: GestureLabModalProps) {
 
           {tab === 'remap' && (
             <div className="lab-stack">
-              <input
-                type="search"
-                className="lab-search"
-                placeholder="Filter all 32 gestures or actions…"
-                value={filterText}
-                onChange={(e) => setFilterText(e.target.value)}
-              />
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  type="search"
+                  className="lab-search"
+                  style={{ flex: 1, minWidth: 180 }}
+                  placeholder="Filter all 42 gestures or actions…"
+                  value={filterText}
+                  onChange={(e) => setFilterText(e.target.value)}
+                />
+                {(['all', 'one_hand', 'two_hand', 'motion'] as CatalogFilter[]).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    className={`cad-btn cad-btn--sm ${catalogFilter === f ? 'cad-btn--active' : ''}`}
+                    onClick={() => setCatalogFilter(f)}
+                  >
+                    {f === 'all' ? 'All (42)' : f === 'one_hand' ? '1-hand' : f === 'two_hand' ? '2-hand' : 'Motion'}
+                  </button>
+                ))}
+              </div>
               <table className="lab-table">
                 <thead>
                   <tr>
                     <th>#</th>
                     <th>On</th>
                     <th>Gesture</th>
+                    <th>Type</th>
                     <th>Hands</th>
                     <th>Action (editable remap)</th>
                     <th>Hold</th>
@@ -445,8 +546,10 @@ export function GestureLabModal({ snapshotRef }: GestureLabModalProps) {
                         </td>
                         <td>
                           <strong>{g.name}</strong>
+                          {g.isNew && <span className="pill-new">new</span>}
                           {g.destructive && <span className="pill-warn">confirm</span>}
                         </td>
+                        <td className="mono" style={{ fontSize: 10.5 }}>{g.recognitionType}</td>
                         <td>{g.category === 'one_hand' ? '1' : '2'}</td>
                         <td>
                           <input
@@ -472,14 +575,14 @@ export function GestureLabModal({ snapshotRef }: GestureLabModalProps) {
           {tab === 'tutorial' && (
             <div className="lab-stack">
               <div className="lab-group-bar">
-                {[1, 2, 3, 4, 5, 6, 7].map((grp) => (
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((grp) => (
                   <button
                     key={grp}
                     type="button"
                     className={`cad-btn cad-btn--sm ${tutorialGroup === grp ? 'cad-btn--active' : ''}`}
                     onClick={() => setTutorialGroup(grp)}
                   >
-                    Group {grp} ({(grp - 1) * 5 + 1}–{Math.min(32, grp * 5)})
+                    Group {grp} {grp >= 8 ? '★' : ''}
                   </button>
                 ))}
               </div>

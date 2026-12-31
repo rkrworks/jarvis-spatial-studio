@@ -55,10 +55,12 @@ interface CadStoreState {
   // View requests (Feature 6)
   pendingView: { view: ViewPreset; nonce: number } | null;
 
-  // Guided hand calibration & pre-commit cue (Feature 10)
+  // Guided hand calibration & pre-commit cue (Feature 10 + 10 new gestures HUD)
   calibrationStep: number;
   handActionCue: string;
   gestureLabOpen: boolean;
+  cameraZoomPct: number;
+  gestureHudBadge: string | null;
 
   setTheme: (theme: CadTheme) => void;
   setRibbonTab: (tab: RibbonTab) => void;
@@ -91,6 +93,8 @@ interface CadStoreState {
   setCalibrationStep: (step: number) => void;
   setHandActionCue: (cue: string) => void;
   setGestureLabOpen: (open: boolean) => void;
+  setCameraZoomPct: (pct: number) => void;
+  setGestureHudBadge: (label: string | null) => void;
 }
 
 const DEFAULT_TIMELINE: CadFeatureNode[] = [
@@ -165,6 +169,8 @@ export const useCadStore = create<CadStoreState>()(subscribeWithSelector((set, g
   calibrationStep: 0,
   handActionCue: 'Enable camera to see pre-commit gesture actions.',
   gestureLabOpen: false,
+  cameraZoomPct: 100,
+  gestureHudBadge: null,
 
   setTheme: (theme) => {
     if (typeof document !== 'undefined') {
@@ -302,4 +308,6 @@ export const useCadStore = create<CadStoreState>()(subscribeWithSelector((set, g
   setCalibrationStep: (calibrationStep) => set({ calibrationStep }),
   setHandActionCue: (handActionCue) => set({ handActionCue }),
   setGestureLabOpen: (gestureLabOpen) => set({ gestureLabOpen }),
+  setCameraZoomPct: (cameraZoomPct) => set({ cameraZoomPct }),
+  setGestureHudBadge: (gestureHudBadge) => set({ gestureHudBadge }),
 })));

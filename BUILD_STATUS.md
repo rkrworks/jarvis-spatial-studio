@@ -1,30 +1,21 @@
 # BUILD_STATUS.md — JARVIS Spatial Studio
 
-Last updated: initial full implementation pass.
-
 ## Module Architecture
 - `src/camera/` — `getUserMedia` lifecycle, mirroring, device selection, resolution switching, permission/unavailable/disconnect handling.
-- `src/tracking/` — MediaPipe Tasks Vision `HandLandmarker` (local WASM + local `hand_landmarker.task` in `public/mediapipe/`), One-Euro jitter filter, 21-landmark derivations, brief occlusion coasting.
-- `src/gestures/` — Dedicated FSM with pinch hysteresis, dwell confirmation, cooldowns, swipe velocity, deliberate three-finger hold, two-hand scale/translate/rotate, calibration settings.
-- `src/interaction/` — Grid/vertex/edge/face snapping and typed command executor.
-- `src/geometry/` — Primitives (10 types), CSG booleans (`three-bvh-csg`), mirror, 1-to-4 subdivide, extrude, combine/separate, vertex/edge/face editing, exact surface area/signed volume/angles/distances, unit conversion (`mm/cm/m/in`), GLB/OBJ/JSON exporters.
-- `src/rendering/` — Decoupled vanilla Three.js viewport (Fresnel hologram shader, fading floor grid, axes, restrained particles, Perspective/Orthographic cameras, `OrbitControls`, `TransformControls`, adaptive pixel ratio, live glowing hand skeleton overlay).
-- `src/scene/` — Zustand store with multi-workspace persistence (`localStorage`), undo/redo history stack (capped at 60), align/distribute, group/ungroup.
-- `src/voice/` — Web Speech API wrapper + deterministic parser + optional text-only Gemini fallback validated via `validateSafeCommand()`.
-- `src/extensions/` — Typed adapter interfaces for future roadmap features (not yet active in UI).
-- `src/ui/` — Anti-slop precision HUD following `design-taste-frontend` system tokens, keyboard accessibility, and responsive breakpoints.
+- `src/tracking/` — Local MediaPipe `HandLandmarker` (WASM + `hand_landmarker.task` in `public/mediapipe/`), One-Euro filter, responsive ratio pinch (`0.42/0.58`, `v3`) with live 3D `worldLandmarks` cm diagnostics (`src/tracking/pinchDetector.ts`).
+- `src/gestures/` — Unified 42-gesture system:
+  - `poseFeatures.ts` — Shared 3D feature extractor (curl angles, palm normal, facing, spread, true `isFist`, tip gaps).
+  - `gestureCatalog.ts` — Complete 42-gesture registry (32 existing + 10 new, tutorial groups 1–9).
+  - `gestureEngine.ts` — Clear-winner scoring, hysteresis, baselines, dwell/cooldown, context gating (`idle`, `selecting`, `dragging`, `sketching`, `measuring`, `section_view`, `assembly_explode`), destructive confirmation.
+  - `gestureActionExecutor.ts` — Centralized gesture-to-action dispatcher wiring all 42 gestures to `sceneStore`, `cadStore`, and `viewportEngine`.
+  - `syntheticClips.ts` — Multi-angle synthetic hand generator & confusion matrix runner.
+- `src/kernel/` — OpenCascade B-Rep Web Worker (`replicad@1.2.2` + `replicad-opencascadejs@1.2.1`, STEP import/export, true fillets & chamfers).
+- `src/geometry/` — Primitives, CSG booleans (`three-bvh-csg`), binary/ASCII STL I/O, mirror/subdivide/extrude, measurements, GLB/OBJ/JSON exporters.
+- `src/rendering/` — Split CAD viewport (`viewportEngine.ts`, `viewportPicking.ts`, `viewportOverlays.ts`, `tools.ts`, `cadMaterials.ts`, `handOverlay.ts`).
+- `src/scene/` — Command-based history (`history.ts`), nested scene graph (`sceneGraph.ts`), migrations (`migrations.ts`), IndexedDB persistence (`indexedDbStorage.ts`), Zustand stores (`sceneStore.ts`, `cadStore.ts`) with reversible `explodeAssembly`, `reassembleAssembly`, `isolateSelection`, `showAllObjects`, `toggleLockSelected`, `toggleGridVisibility`.
+- `src/ui/` — Calm light/dark CAD interface (`CadTopBar`, `ModelTreePanel`, `PropertiesPanel`, `TimelineBar`, `ViewCube`, `FloatingToolStrip`, `SketchOverlayCanvas`, `MovableCameraPip`, `GestureLabModal` with SVG `GestureDiagram`, `VoiceModal`, `SettingsModal`).
 
-## Phase Checklist
-- [x] Phase 1: Project foundation, design tokens, and working 3D viewport (being verified in build + headless browser)
-- [x] Phase 2: Webcam access, local MediaPipe WASM/model bundle, and live two-hand skeleton overlay (hardware webcam requires user permission check)
-- [x] Phase 3: Gesture recognition engine, dwell/hysteresis/cooldown FSM, calibration screen, mouse & keyboard fallback
-- [x] Phase 4: Primitive creation (10 types), interactive box creation, gizmos, mirror/subdivide/extrude/combine/separate, CSG booleans, group/ungroup, align/distribute, vertex/edge/face editing
-- [x] Phase 5: Spatial 3D drawing (freehand, polyline, curve, closed profile), configurable plane & depth offset, pause/undo/finish/extrude/cancel
-- [x] Phase 6: Measurement tools (distance, angle, W/H/D, radius/diameter, perimeter, surface area, signed volume, centroid, bbox), snapping, calibrated vs uncalibrated unit clarity, Creative/Engineering mode
-- [x] Phase 7: Voice commands (Web Speech API + fallback text console) & optional text-only Gemini interpreter with closed-schema validation
-- [x] Phase 8: Final TypeScript build, Vitest suite (20/20 passed incl. CSG booleans), headless Chrome QA across 1440/1024/768/390 (0 console errors, 0 failed requests, persistence verified), visual & responsive polish fixes applied
-
-## Live Physical Acceptance Notes
-Automated headless Chrome verified: initial 3D Fresnel viewport render, command console (`Create a cube`, `Set its width to 20 cm`, `Rotate it 45 degrees`, `Show the volume`), freehand 3D spatial drawing stroke, click-to-click distance measurement with floating projected label (`143.61 cm*`), primitives popover, Settings & Help modals, camera permission/unavailable graceful fallback, `localStorage` save & full reload persistence (5/5 objects retained), and zero overflow/overlap at 1440/1024/768/390.
-
-Because headless Chrome has no physical webcam or human hands, **physical two-hand webcam gesture testing** (granting camera permission, seeing live 21-landmark skeletons over your hands, pinching to create/move/rotate/scale a box, and drawing by air finger) must be performed by you in Chrome/Edge at `http://localhost:5173/`. All MediaPipe WASM and `hand_landmarker.task` files are bundled locally in `public/mediapipe/`.
+## Verification & Physical Acceptance Notes
+- All synthetic gesture recognisers, store undo/redo transactions, B-Rep kernel operations, STL round-trips, and UI builds are automated via Vitest and Vite.
+- Because headless environments have no physical webcam, **all 10 new gestures and the updated gesture-to-action wiring require manual webcam verification** in Chrome/Edge. See `docs/gestures/GESTURE_REFERENCE.md` for step-by-step physical test instructions.
+- On the user's real webcam, the working ratio pinch (`0.42 / 0.58`) was restored (`63c8747`) after the strict `2.0 cm` `worldLandmarks` gate blocked real touches.

@@ -1,40 +1,34 @@
 # JARVIS Spatial Studio
 
-Real-time holographic spatial computing workspace powered by ordinary laptop webcams, local MediaPipe two-hand tracking, gesture state machines, Three.js Fresnel rendering, CSG booleans, spatial 3D drawing, and precision measurements.
+CAD-grade 3D spatial modelling studio powered by React 19, TypeScript, Three.js 0.180, OpenCascade B-Rep (`replicad`), `three-bvh-csg`, Zustand, and 100% local MediaPipe two-hand tracking.
 
-## Features
-- **Local webcam hand tracking** — MediaPipe Tasks Vision `HandLandmarker` (all WASM and `hand_landmarker.task` assets bundled in `public/mediapipe/`). Webcam frames never leave your browser.
-- **Gesture recognition engine** — Dedicated FSM with pinch hysteresis, dwell confirmation, cooldowns, swipe velocity, deliberate three-finger hold for undo, open palm release, closed fist grab, index point, two-finger pose, and two-hand spread/close scaling & rotation.
-- **3D modeling & manipulation** — 10 primitive types (including gesture/drag box creation), `TransformControls` gizmos, `three-bvh-csg` boolean union/difference/intersection, mirror, 1-to-4 subdivide, extrude, combine/separate, group/ungroup, align/distribute, and vertex/edge/face editing.
-- **Spatial 3D drawing** — Freehand strokes, polylines, Catmull-Rom curves, closed profiles, configurable `XY`/`XZ`/`YZ` drawing plane with depth offset, pause/resume, undo vertex, finish, and extrude to solid.
-- **Measurements & engineering mode** — Point-to-point distance, angles, W/H/D, radius/diameter, perimeter, surface area, signed tetrahedron volume, grid/vertex/edge/face snapping, and `mm`/`cm`/`m`/`in` units (explicitly flagging uncalibrated scene units with `*`).
-- **Voice & optional Gemini console** — Browser Web Speech API with offline text command fallback and optional text-only Gemini parsing validated strictly against a closed command schema.
-- **Persistence & export** — Multi-workspace `localStorage` auto-save, JSON import/export, and GLB/OBJ mesh export.
+## Key Capabilities
+- **Local webcam hand tracking** — MediaPipe Tasks Vision `HandLandmarker` runs locally in WebAssembly/WebGL (`public/mediapipe/`). Webcam frames never leave your browser.
+- **42-gesture unified engine** — 32 core CAD gestures + 10 new spatial & camera gestures with hysteresis, dwell, cooldowns, context gating, destructive confirmation (`thumbs_up`), remapping, and Gesture Lab (`Gestures` button).
+- **Real OpenCascade B-Rep kernel** — Lazy Web Worker (`cadWorker.ts`) for parametric solids, fillets, chamfers, and STEP AP214 import/export alongside binary/ASCII STL, OBJ, GLB, and JSON.
+- **Calm CAD Workspace** — Light default (`#F3F4F5` / `#D9DDE1` / `#1668C5` / `#E08A00`) + Dark theme, self-hosted IBM Plex Sans & tabular Mono, ViewCube, resizable Model Tree & Properties, parametric Timeline, 2D Sketch overlay, and Section cutting plane.
+- **Voice & command search** — Web Speech API with offline parser and optional validated text-only Gemini fallback (`gemini-3.8-flash`).
 
-## Local Development
+## 10 New Hand Gestures
+See [docs/gestures/GESTURE_REFERENCE.md](docs/gestures/GESTURE_REFERENCE.md) for diagrams and physical webcam test steps:
+1. `camera_zoom_in` — Both index fingers move closer (zoom camera IN)
+2. `camera_zoom_out` — Both index fingers move apart (zoom camera OUT)
+3. `explode_assembly` — Both fists pull apart (explode selected group, 1 undo tx)
+4. `reassemble_assembly` — Both fists move together while exploded (restore exact transforms)
+5. `duplicate_flick` — Pinch briefly, then flick sharply upward as you release
+6. `isolate_selection` — One index point + other open palm held
+7. `show_all_objects` — Both open palms sweep outward apart (restores exact visibility snapshot)
+8. `section_view_toggle` — Both L-frames; pull one hand back in depth
+9. `lock_selection` — Tripod (thumb + index + middle out; ring/little curled) held
+10. `toggle_precision_grid` — Flat horizontal hand flips palm-down ↔ palm-up
+
+## Local Development & Verification
 
 ```bash
 npm install
-npm run dev
+npm run dev     # http://localhost:5173/
+npm test        # Vitest unit & integration tests
+npm run build   # Strict tsc --noEmit + Vite production build
 ```
 
-Open `http://localhost:5173/` in Chrome or Edge and click **Enable Cam** to grant webcam permission. Mouse and keyboard shortcuts work as a full fallback (`Q/G/R/S`, `B`, `D`, `E`, `M`, `A`, `F`, `V`, `I`, `Ctrl+Z/Y/D/S`).
-
-## Verification
-
-```bash
-npm test       # Vitest unit tests (geometry, CSG, gestures, voice, store)
-npm run build  # Strict TypeScript check + Vite production bundle
-```
-
-## Architecture
-- `src/camera/` — `getUserMedia` lifecycle, device/resolution selection, mirroring.
-- `src/tracking/` — MediaPipe `HandLandmarker` loader, One-Euro jitter filter, occlusion coasting.
-- `src/gestures/` — Pure gesture pose classifier, dwell/hysteresis/cooldown FSM, calibration.
-- `src/interaction/` — Snapping and typed command executor.
-- `src/geometry/` — Primitives, math, measurements, CSG booleans, GLB/OBJ/JSON exporters.
-- `src/rendering/` — Decoupled Three.js viewport, Fresnel shaders, glowing hand skeleton overlay.
-- `src/scene/` — Zustand store, multi-workspace persistence, undo/redo stack.
-- `src/voice/` — Speech API wrapper, deterministic parser, optional Gemini client.
-- `src/extensions/` — Typed adapter contracts for future roadmap modules (physics, exploded views, architecture, circuits, imagine-to-geometry).
-- `src/ui/` — Precision HUD panels.
+Keyboard fallback: `Q/G/R/S` (Select/Move/Rotate/Scale), `1/2/3/4` (Top/Front/Right/Iso), `B` (Box), `D` (Draw), `M/A` (Measure), `X` (Section), `F` (Focus), `V` (Search/Voice), `Ctrl+Z/Y/D/S`, `Esc`.

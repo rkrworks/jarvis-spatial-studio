@@ -49,10 +49,6 @@ export interface BoxSelectRect {
   crossing: boolean;
 }
 
-const TOOL_CYCLE: ToolId[] = [
-  'select', 'translate', 'rotate', 'scale', 'box', 'sphere', 'cylinder', 'draw', 'measure_distance',
-];
-
 /**
  * Calm, professional CAD 3D Viewport Engine (Phase 2 + Phase 3 Features 5, 6, 9, 10).
  * - Matte studio lighting & satin solid PBR bodies with crisp feature edges (zero neon/particles/scan lines).
@@ -731,6 +727,54 @@ export class SpatialViewportEngine {
     useCadStore.getState().setHandActionCue('Camera stopped — mouse & keyboard active.');
   }
 
+  /** Feature 6 + New Gestures #1/#2: Continuous clamped camera zoom driven by two-index hands (never scales objects). */
+  public applyHandCameraZoom(zoomDelta: number): void {
+    const cam = this.activeCamera;
+    if (cam instanceof THREE.OrthographicCamera) {
+      if (zoomDelta !== 0) {
+        cam.zoom = clamp(cam.zoom * (1 + zoomDelta), 0.15, 25);
+        cam.updateProjectionMatrix();
+      }
+      useCadStore.getState().setCameraZoomPct(Math.round(cam.zoom * 100));
+      return;
+    }
+    const target = this.orbit.target.clone();
+    const offset = cam.position.clone().sub(target);
+    const curDist = Math.max(0.1, offset.length());
+    if (zoomDelta !== 0) {
+      const nextDist = clamp(curDist * (1 - zoomDelta), 0.45, 45);
+      offset.setLength(nextDist);
+      cam.position.copy(target).add(offset);
+      this.orbit.update();
+      // Baseline reference distance = 5.0 m -> 100%
+      useCadStore.getState().setCameraZoomPct(Math.round((5.0 / nextDist) * 100));
+    } else {
+      useCadStore.getState().setCameraZoomPct(Math.round((5.0 / curDist) * 100));
+    }
+  }
+
+  /** Continuous two-hand camera pan/scale/orbit when NO object is selected. */
+  public applyHandCameraTransform(dDist: number, dx: number, dy: number, dAngle: number): void {
+    if (Math.abs(dDist) > 0.004) {
+      this.applyHandCameraZoom(dDist * 2.2);
+    }
+    const target = this.orbit.target;
+    const cam = this.activeCamera;
+    if (Math.abs(dx) > 0.002 || Math.abs(dy) > 0.002) {
+      const right = new THREE.Vector3().subVectors(target, cam.position).cross(cam.up).normalize();
+      const up = new THREE.Vector3().copy(cam.up).normalize();
+      const shift = right.multiplyScalar(-dx * 3.5).add(up.multiplyScalar(dy * 3.5));
+      cam.position.add(shift);
+      target.add(shift);
+    }
+    if (Math.abs(dAngle) > 0.01) {
+      const offset = cam.position.clone().sub(target);
+      offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), -dAngle * 0.8);
+      cam.position.copy(target).add(offset);
+    }
+    this.orbit.update();
+  }
+
   applyGestureSnapshot(snapshot: GestureSnapshot): void {
     const store = useSceneStore.getState();
     const cal = store.calibration;
@@ -743,15 +787,7 @@ export class SpatialViewportEngine {
     const ev = snapshot.lastEvent;
     if (ev && ev.accepted && ev.id !== this.lastProcessedGestureEventId) {
       this.lastProcessedGestureEventId = ev.id;
-      if (ev.gesture === 'swipe_right' || ev.gesture === 'swipe_left') {
-        const idx = TOOL_CYCLE.indexOf(store.activeTool);
-        const dir = ev.gesture === 'swipe_right' ? 1 : -1;
-        const nextIdx = (idx + dir + TOOL_CYCLE.length) % TOOL_CYCLE.length;
-        store.setActiveTool(TOOL_CYCLE[nextIdx]);
-        store.pushToast(`Tool → ${TOOL_CYCLE[nextIdx].replace('_', ' ')}`, 'info');
-      } else if (ev.gesture === 'three_finger') {
-        store.undo();
-      } else if (ev.gesture === 'open_palm') {
+      if (ev.gesture === 'open_palm') {
         this.getActiveTool().onCancel(this.toolContext);
         if (this.twoHandStart) {
           store.commitTransaction();
@@ -763,8 +799,26 @@ export class SpatialViewportEngine {
       }
     }
 
+    // Two-index continuous camera zoom takes priority and never scales objects
+    if (snapshot.cameraZoomDelta && Math.abs(snapshot.cameraZoomDelta) > 1e-4) {
+      this.lastHandPinching = false;
+      this.applyHandCameraZoom(snapshot.cameraZoomDelta);
+      useCadStore.getState().setHandActionCue(
+        snapshot.cameraZoomDelta > 0 ? 'Two-index → Zoom IN' : 'Two-index → Zoom OUT',
+      );
+      return;
+    }
+
     const th = snapshot.twoHand;
-    if (th && th.active && store.selectedIds.length > 0) {
+    if (th && th.active) {
+      if (store.selectedIds.length === 0) {
+        // Control camera cleanly when nothing is selected (Feature 96 + complete two_hand_* wiring!)
+        this.lastHandPinching = false;
+        this.lastWasTwoHand = true;
+        this.applyHandCameraTransform(th.deltaDistance, th.deltaMidpoint[0], th.deltaMidpoint[1], th.deltaAngleRad);
+        useCadStore.getState().setHandActionCue('Two-hand → Camera Zoom / Pan / Orbit');
+        return;
+      }
       const ws = store.getActiveWorkspace();
       const obj = ws.objects.find((o) => o.id === store.selectedIds[0] && !o.locked);
       if (obj) {
