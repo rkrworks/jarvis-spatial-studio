@@ -1,0 +1,55 @@
+/* JARVIS Spatial Studio — Calm Professional CAD Design Tokens (Phase 2) */
+:root {
+  color-scheme: light;
+
+  /* Light CAD theme (default per spec) */
+  --panel-bg: #F3F4F5;
+  --panel-elevated: #FFFFFF;
+  --viewport-bg: #D9DDE1;
+  --text: #1F262D;
+  --text-muted: #52606D;
+  --border: #C8CFD6;
+  --border-strong: #9AA5B1;
+  --hover-bg: #E6E9ED;
+  --selection: #1668C5;
+  --selection-soft: rgba(22, 104, 197, 0.12);
+  --selection-ink: #FFFFFF;
+  --hover-accent: #E08A00;
+  --hover-soft: rgba(224, 138, 0, 0.14);
+  --error: #B3261E;
+  --error-soft: rgba(179, 38, 30, 0.10);
+  --ok: #1E7E4E;
+  --ok-soft: rgba(30, 126, 78, 0.12);
+
+  /* Self-hosted typography */
+  --font-sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+
+  /* Layout metrics */
+  --topbar-h: 44px;
+  --bottombar-h: 46px;
+  --r-sm: 4px;
+  --r-md: 6px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --panel-bg: #1F242B;
+  --panel-elevated: #282F38;
+  --viewport-bg: #2C323B;
+  --text: #E6EBF0;
+  --text-muted: #9AA5B1;
+  --border: #3B4450;
+  --border-strong: #566272;
+  --hover-bg: #2F3742;
+  --selection: #4A90E2;
+  --selection-soft: rgba(74, 144, 226, 0.18);
+  --selection-ink: #FFFFFF;
+  --hover-accent: #E09A2B;
+  --hover-soft: rgba(224, 154, 43, 0.18);
+  --error: #E05252;
+  --error-soft: rgba(224, 82, 82, 0.16);
+  --ok: #3DAA73;
+  --ok-soft: rgba(61, 170, 115, 0.16);
+}

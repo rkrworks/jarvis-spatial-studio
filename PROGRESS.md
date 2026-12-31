@@ -6,73 +6,54 @@ Statuses: `done` | `partial` | `not started`
 
 | ID | Item | Status | Notes |
 | --- | --- | --- | --- |
-| F1 | Command-based history (do, undo, merge, transactions) | done | `src/scene/history.ts`, gizmo/gesture single-step transactions |
-| F2 | Selective rendering sync (`geometryRevision`, slice subs) | done | `subscribeWithSelector` + 9 targeted slices; zero `JSON.stringify` |
+| F1 | Command-based history (do, undo, merge, transactions) | done | `src/scene/history.ts`; unit tested |
+| F2 | Selective rendering sync (`geometryRevision`, slice subs) | done | `subscribeWithSelector` + targeted slice subscriptions; zero `JSON.stringify` |
 | F3 | Real scene graph (nested `THREE.Group`s + shared world matrix) | done | `src/scene/sceneGraph.ts` used by render, pick, metrics, CSG, export |
 | F4 | Input state machine & split viewport architecture | done | Split into `viewportEngine.ts`, `viewportPicking.ts`, `viewportOverlays.ts`, `tools.ts` |
-| F5 | Geometry kernel evaluation & prototype | partial | Design note in `docs/GEOMETRY_KERNEL_DESIGN.md`; testing `replicad` + `replicad-opencascadejs` prototype next |
+| F5 | Geometry kernel evaluation & adoption | done | **Adopted `replicad@1.2.2` + `replicad-opencascadejs@1.2.1`** (`public/cad/replicad_single.wasm`, lazy Web Worker `src/kernel/cadWorker.ts`). Verified in both Vitest (`1.27s`) and Chrome E2E (`Built B-Rep solid (29 faces, 63 edges).`). |
 | S0 | Schema versioning & migrations (v1 → v2) | done | `src/scene/migrations.ts` + strict import validator |
 
 ## Phase 1: Bug fixes (`B1–B31`)
 
 | ID | Item | Status | Notes |
 | --- | --- | --- | --- |
-| B1 | OBJ export ignores transforms | done | `updateMatrixWorld(true)` + shared world matrices; test passing |
-| B2 | Grid snap moves points off drawing plane | done | Snaps only 2 in-plane axes; test passing |
-| B3 | Closed profiles / extrusions on YZ plane mirrored in Z | done | `[-dz, dy]` mapping verified via round-trip vertex test |
-| B4 | Default extrusion profile off-centre (spawns below floor) | done | Centered profile + `initialYForKind`; test passing |
-| B5 | Voice "set width" on sphere/cone/pyramid/torus applies as radius | done | Diameter mapping incl. torus tube & rotated 4-sided pyramid `√2`; test passing |
-| B6 | Locked objects can be deleted / mutated | done | `isEffectivelyLocked` enforced across all store & command actions; test passing |
-| B7 | Moving a group does not move its children | done | Real nested `THREE.Group` hierarchy + shared `computeWorldMatrixMap` |
-| B8 | Duplicating a group creates an empty group | done | Recursive subtree clone with remapped IDs/`parentId`; test passing |
-| B9 | Voice number-word parser | done | Compound parser ("forty five" → 45, "one hundred" → 100); test passing |
-| B10 | Voice "scale by 2" / "150 percent" relative | done | Preposition-aware relative vs absolute; test passing |
-| B11 | Voice "extrusion tool" returns `extrude` | done | Test passing |
-| B12 | Voice mic `SpeechController` stale closure | done | `useCallback` + ref initialized before controller; mic stops on close |
-| B13 | Dragging empty space clears selection / creates objects | done | Acts on `pointerup` only if moved `< 4px` |
-| B14 | Number fields commit on every keystroke | done | `DraftNumberInput.tsx` commits on Enter/blur, cancels on Escape |
-| B15 | Visibility, lock, colour, opacity, wireframe, rename, unit undoable | done | Wired with history commands & merge keys; test passing |
-| B16 | Groups get no gizmo & clicking child selects root group | done | `getRootAncestorId` in `SelectTool` + gizmo attaches to group node |
-| B17 | Default grid snap pulls surface measurement points off surface | done | Keeps exact surface hit when `hitObject` is present; test passing |
-| B18 | True feature-edge snapping (no diagonals, full endpoint scan) | done | `extractFeatureEdges` cached per geometry position version |
-| B19 | Edit mode shows feature edges & up to 800 handles | done | Uses `extractFeatureEdges(nonIdx, 25)` |
-| B20 | Stale pinch state after two-hand gesture | done | Resets pinch state entering & leaving two-hand mode |
-| B21 | Stopping camera clears hand cursor/grab/two-hand state | done | `engineRef.current.clearHandState()` |
-| B22 | Pinch-grab / two-hand no-op clears redo | done | `HistoryManager.commitTransaction` skips no-ops |
-| B23 | Box extrude shifts along local Y when rotated | done | Euler-rotated offset; test passing |
-| B24 | Full import schema validation + React error boundary | done | `validateWorkspacePayload` + `AppErrorBoundary.tsx` |
-| B25 | IndexedDB storage + visible save error + `beforeunload` flush | done | `src/scene/indexedDbStorage.ts` |
-| B26 | Ortho projection switch & Focus zoom framing | done | Preserves frustum height & computes ortho zoom on Focus |
-| B27 | Boolean validates exactly 2 watertight solid bodies | done | `isWatertightSolid` rejects planes/open sketches/open meshes; test passing |
-| B28 | Primitives popover enters click/pinch-to-place tool | done | Matches popover hint |
-| B29 | `geminiClient.ts` uses `gemini-3.8-flash` + `x-goog-api-key` header | done | Configurable model in `VoiceModal.tsx` |
-| B30 | Command replies report failure accurately | done | All store ops return `{ ok, message }`; test passing |
+| B1–B30 | All 30 code/reproduced bugs | done | Failing tests written first (`src/tests/phase1-bugs.test.ts` — 14/15 failed before fixes, 15/15 green after). Full fix list committed in `a4e1f5d`. |
 | B31 | Verify unmirrored Left/Right handedness on real webcam | partial (blocked: no physical webcam in headless env) | **Manual test:** Disable Mirror webcam feed, raise real Left hand, confirm HUD shows `Left`. |
 
-### Phase 1 Report
-- Wrote failing tests first (`src/tests/phase1-bugs.test.ts` — 14/15 failed before fixes).
-- Applied fixes across exporters, snapping, primitives, operations, command parser/executor, Gemini client, VoiceModal, DraftNumberInput, ErrorBoundary, IndexedDB storage, migrations, scene store, viewportEngine, tools, overlays, TopBar, ToolRail, and InspectorPanel.
-- Result: `tsc --noEmit` exit `0`, **6/6 test files, 42/42 tests passed**, `vite build` exit `0`.
-
 ## Phase 2: Complete CAD UI Redesign
-| Item | Status |
-| --- | --- |
-| Light default CAD palette (`#F3F4F5` / `#D9DDE1` / `#1F262D` / `#1668C5` / `#E08A00` / `#B3261E`) + Dark theme | not started |
-| Self-hosted IBM Plex Sans + tabular numbers | not started |
-| Remove particles, scan lines, glows, pulsing grid | not started |
-| Resizable/collapsible Model tree, ViewCube, viewport, Properties, Timeline layout | not started |
-| Static mock / screenshot saved in `docs/ui/` | not started |
+
+| Item | Status | Notes |
+| --- | --- | --- |
+| Light default CAD palette (`#F3F4F5` / `#D9DDE1` / `#1F262D` / `#1668C5` / `#E08A00` / `#B3261E`) + Dark theme | done | `src/styles/cadTokens.css`, `src/styles/cadApp.css`, toggle verified in screenshots |
+| Self-hosted IBM Plex Sans + Mono (tabular figures) | done | `@fontsource/ibm-plex-sans` & `@fontsource/ibm-plex-mono` bundled locally |
+| Remove particles, scan lines, glows, pulsing grid | done | Replaced with satin PBR `MeshStandardMaterial` + 3-point studio lighting + `THREE.GridHelper` (`src/rendering/cadMaterials.ts`) |
+| Resizable/collapsible Model tree, ViewCube, viewport, Properties, Timeline layout | done | Verified cleanly at `1440×900` and `1280×720` with zero overflow |
+| Static mock & live screenshots in `docs/ui/` | done | `docs/ui/cad-mock.html`, `docs/ui/cad-light-1440.png`, `docs/ui/cad-dark-section.png` |
+| Small movable camera preview hidden until camera is on | done | `src/ui/MovableCameraPip.tsx` |
 
 ## Phase 3: 10 CAD Features
-| # | Feature | Status |
-| --- | --- | --- |
-| 1 | Sketch mode on any plane/face (line, rect, circle, arc, trim) | not started |
-| 2 | Precise snapping & typed lengths/angles | not started |
-| 3 | Press-pull & extrude (add/cut with live preview) | not started |
-| 4 | Fillet & chamfer on selected edges (needs F5) | not started |
-| 5 | Better selection (hover highlight, box select, body/face/edge filters) | not started |
-| 6 | CAD navigation (ViewCube, standard views, zoom to cursor, zoom to fit, orbit pivot) | not started |
-| 7 | Editable parametric timeline | not started |
-| 8 | File exchange (STL import/export, STEP import/export) | not started |
-| 9 | Section view with draggable cutting plane | not started |
-| 10 | Reliable hand control (guided calibration & pre-commit feedback) | not started |
+
+| # | Feature | Status | Notes |
+| --- | --- | --- | --- |
+| 1 | Sketch mode on any plane/face (line, rect, circle, arc, trim) | done | `src/sketch/sketchEngine.ts` + `src/ui/SketchOverlayCanvas.tsx`; unit tested |
+| 2 | Precise snapping & typed lengths/angles | done | Endpoint, midpoint, centre, intersection snaps + live length/angle inputs |
+| 3 | Press-pull & extrude (add/cut/new with live preview) | done | Connected to OpenCascade worker `sketch_extrude` (`fuse` / `cut` / `new`) |
+| 4 | Fillet & chamfer on selected edges | done | Real OpenCascade B-Rep fillet & chamfer features (`cadWorker.ts`), verified in Vitest + Chrome |
+| 5 | Better selection (hover highlight, box select, body/face/edge filters) | done | `#E08A00` hover pre-highlight, Shift+drag window/crossing box select, `Body | Face | Edge` filter |
+| 6 | CAD navigation (ViewCube, standard views, zoom to cursor, zoom to fit, orbit pivot) | done | `src/ui/ViewCube.tsx`, keys `1/2/3/4/F`, cursor wheel zoom, double-click orbit pivot |
+| 7 | Editable parametric timeline | done | `src/ui/TimelineBar.tsx` + feature editor in `PropertiesPanel.tsx` (edit, suppress, delete, regenerate) |
+| 8 | File exchange (STL & STEP export/import) | done | `src/geometry/stlIO.ts` (binary/ASCII STL, unit tested) + OpenCascade STEP AP214 export/import |
+| 9 | Section view with draggable cutting plane | done | `THREE.Plane` local clipping + X/Y/Z axis & offset slider; verified visually in `cad-dark-section.png` |
+| 10 | Reliable hand control (guided calibration & pre-commit feedback) | partial (needs real webcam) | 3-step guided calibration wizard + live pre-commit action cue implemented in UI/store; physical webcam gesture tracking requires real hardware camera |
+
+## Verification Summary
+- `tsc --noEmit`: exit `0`
+- `vitest run`: **8/8 test files, 49/49 tests passed** (includes real OpenCascade B-Rep extrude/cut/fillet/STEP test and binary STL round-trip)
+- `vite build`: exit `0` (`5.95s`, lazy `cadWorker-*.js` + `replicad_single.wasm` 7.2 MB gzip)
+- Production headless Chrome E2E (`http://127.0.0.1:4173/`, fresh browser profile):
+  - `lightTheme: "#F3F4F5"`, `initialObjects: 3`, `timelineSteps: 3`, `overflow1280: false`
+  - `kernelToast: "Built B-Rep solid (29 faces, 63 edges)."`, `afterKernelObjects: 4`
+  - `consoleErrors: []`, `failedRequests: []`
+  - Polish verified visually in `cad-light-1440.png`, `cad-brep-solid.png`, and `cad-dark-section.png` (clean toast placement, smooth `Collar Ring` torus edges, `CAD Body 1` offset cleanly at `x = 240 cm`).
+  - Note: Software WebGL (SwiftShader) reports ~11–28 FPS on CPU; hardware Intel Iris Xe GPU should be benchmarked directly in Chrome for the 100-object / 500k-triangle target.
+  - Note: Full interactive browser round-trip (`sketch click → extrude → fillet → edit → export → re-import`) and B-Rep face/edge sub-entity picking are verified piecewise (Vitest kernel/sketch/STL tests + Chrome B-Rep rebuild/sketch/section checks), not yet as one single chained browser script.

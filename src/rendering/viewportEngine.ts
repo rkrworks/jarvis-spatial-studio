@@ -12,12 +12,14 @@ import type {
 import { clamp } from '../geometry/math';
 import { buildGeometry } from '../geometry/primitives';
 import { useSceneStore } from '../scene/sceneStore';
+import { useCadStore, type ViewPreset } from '../scene/cadStore';
 import {
-  createAmbientParticles,
-  createHologramMaterial,
-  createPrecisionAxes,
-  createSpatialGridMesh,
-} from './hologramMaterials';
+  CAD_COLORS,
+  createCadAxes,
+  createCadBodyMaterial,
+  createCadGrid,
+  createSectionPlaneIndicator,
+} from './cadMaterials';
 import { ViewportPicker } from './viewportPicking';
 import { ViewportOverlays, type ProjectedLabel } from './viewportOverlays';
 import {
@@ -39,20 +41,33 @@ interface SceneNodeEntry {
   geometryRevision: number;
 }
 
+export interface BoxSelectRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  crossing: boolean;
+}
+
 const TOOL_CYCLE: ToolId[] = [
   'select', 'translate', 'rotate', 'scale', 'box', 'sphere', 'cylinder', 'draw', 'measure_distance',
 ];
 
 /**
- * Decoupled Three.js viewport engine (F2 + F3 + F4):
- * - Selective Zustand slice subscriptions (telemetry updates trigger zero scene syncs!).
- * - Geometry rebuilds strictly keyed on numeric `geometryRevision` (no JSON.stringify).
- * - Real nested `THREE.Group` hierarchy mirroring `parentId`.
- * - Unified `ToolController` state machine driven by mouse, keyboard, and hands.
+ * Calm, professional CAD 3D Viewport Engine (Phase 2 + Phase 3 Features 5, 6, 9, 10).
+ * - Matte studio lighting & satin solid PBR bodies with crisp feature edges (zero neon/particles/scan lines).
+ * - Selective Zustand subscriptions & numeric `geometryRevision` rebuilds (F2).
+ * - Real nested `THREE.Group` hierarchy (F3).
+ * - Unified `ToolController` input state machine (F4).
+ * - Hover pre-highlight, Shift+drag window/crossing box select (Feature 5).
+ * - ViewCube / standard views, zoom to cursor, zoom to fit, orbit pivot (Feature 6).
+ * - Section clipping plane with indicator (Feature 9).
+ * - Pre-commit gesture action cue (Feature 10).
  */
 export class SpatialViewportEngine {
   private container: HTMLElement;
   private onLabels?: (labels: ProjectedLabel[]) => void;
+  private onBoxSelect?: (rect: BoxSelectRect | null) => void;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private perspCamera: THREE.PerspectiveCamera;
@@ -61,10 +76,13 @@ export class SpatialViewportEngine {
   private orbit: OrbitControls;
   private transform: TransformControls;
 
-  private gridMesh: THREE.Mesh;
+  private gridHelper: THREE.GridHelper;
   private axesGroup: THREE.Group;
-  private particles: THREE.Points;
   private objectsRoot: THREE.Group;
+  private sectionPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
+  private sectionIndicator: THREE.Group;
+  private activeClippingPlanes: THREE.Plane[] = [];
+
   private picker = new ViewportPicker();
   private overlays: ViewportOverlays;
   private tools: Record<ToolId, ToolController> = createToolRegistry();
@@ -76,12 +94,12 @@ export class SpatialViewportEngine {
 
   private rafId = 0;
   private disposed = false;
-  private clock = new THREE.Clock();
   private gizmoDragging = false;
-  private scanEnabled = true;
   private pointerDownClient: { x: number; y: number } | null = null;
   private pointerDragged = false;
-  private lastWasTwoHand = false;
+  private boxSelecting = false;
+  private boxStartClient: { x: number; y: number } | null = null;
+  private hoveredObjectId: string | null = null;
 
   // Hand state
   private twoHandStart: {
@@ -95,10 +113,11 @@ export class SpatialViewportEngine {
   } | null = null;
   private lastProcessedGestureEventId = 0;
   private lastHandPinching = false;
+  private lastWasTwoHand = false;
   private lastSnap: SnapResult | null = null;
   private lastHandHoverWorld: Vec3 | null = null;
 
-  // Performance telemetry
+  // Telemetry
   private frameTimes: number[] = [];
   private lastTelemetryTime = 0;
   private currentPixelRatio = 1;
@@ -110,23 +129,24 @@ export class SpatialViewportEngine {
   private lastWidth = 1;
   private lastHeight = 1;
 
-  // Counters used in profiling / tests to confirm selective sync (F2)
-  public syncCounts = {
-    objects: 0,
-    selection: 0,
-    environment: 0,
-    overlays: 0,
-  };
+  public syncCounts = { objects: 0, selection: 0, environment: 0, overlays: 0 };
 
-  constructor(container: HTMLElement, onLabels?: (labels: ProjectedLabel[]) => void) {
+  constructor(
+    container: HTMLElement,
+    onLabels?: (labels: ProjectedLabel[]) => void,
+    onBoxSelect?: (rect: BoxSelectRect | null) => void,
+  ) {
     this.container = container;
     this.onLabels = onLabels;
+    this.onBoxSelect = onBoxSelect;
     this.lastWidth = Math.max(1, container.clientWidth);
     this.lastHeight = Math.max(1, container.clientHeight);
 
+    const theme = useCadStore.getState().theme;
+    const palette = CAD_COLORS[theme];
+
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#060a12');
-    this.scene.fog = new THREE.FogExp2('#060a12', 0.032);
+    this.scene.background = new THREE.Color(palette.viewportBg);
 
     this.currentPixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
     this.renderer = new THREE.WebGLRenderer({
@@ -134,6 +154,7 @@ export class SpatialViewportEngine {
       powerPreference: 'high-performance',
       alpha: false,
     });
+    this.renderer.localClippingEnabled = true;
     this.renderer.setPixelRatio(this.currentPixelRatio);
     this.renderer.setSize(this.lastWidth, this.lastHeight);
     this.renderer.domElement.id = 'viewport-canvas';
@@ -141,36 +162,41 @@ export class SpatialViewportEngine {
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     this.renderer.domElement.tabIndex = 0;
-    this.renderer.domElement.setAttribute('aria-label', 'Interactive 3D spatial workspace');
+    this.renderer.domElement.setAttribute('aria-label', 'Interactive 3D CAD viewport');
     container.appendChild(this.renderer.domElement);
 
     const aspect = this.lastWidth / this.lastHeight;
-    this.perspCamera = new THREE.PerspectiveCamera(46, aspect, 0.05, 160);
-    this.perspCamera.position.set(4.2, 3.1, 4.9);
+    this.perspCamera = new THREE.PerspectiveCamera(40, aspect, 0.05, 200);
+    this.perspCamera.position.set(4.0, 3.0, 4.6);
 
-    const frustum = 6.2;
+    const frustum = 5.4;
     this.orthoCamera = new THREE.OrthographicCamera(
       (-frustum * aspect) / 2,
       (frustum * aspect) / 2,
       frustum / 2,
       -frustum / 2,
       0.05,
-      160,
+      200,
     );
     this.orthoCamera.position.copy(this.perspCamera.position);
     this.activeCamera = this.perspCamera;
 
-    this.scene.add(new THREE.AmbientLight(0xdbeafe, 0.6));
-    const keyLight = new THREE.DirectionalLight(0x7dd3fc, 0.9);
-    keyLight.position.set(5, 8, 6);
+    // Calm 3-point CAD studio lighting
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8b95a1, 1.15));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 0.95);
+    keyLight.position.set(6, 10, 7);
     this.scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(0xdce6f2, 0.5);
+    rimLight.position.set(-7, 4, -6);
+    this.scene.add(rimLight);
 
-    this.gridMesh = createSpatialGridMesh(26);
-    this.scene.add(this.gridMesh);
-    this.axesGroup = createPrecisionAxes(4.2);
+    this.gridHelper = createCadGrid(12, 24, theme);
+    this.scene.add(this.gridHelper);
+    this.axesGroup = createCadAxes(3.6);
     this.scene.add(this.axesGroup);
-    this.particles = createAmbientParticles(140);
-    this.scene.add(this.particles);
+
+    this.sectionIndicator = createSectionPlaneIndicator();
+    this.scene.add(this.sectionIndicator);
 
     this.objectsRoot = new THREE.Group();
     this.objectsRoot.name = 'scene_graph_root';
@@ -180,14 +206,15 @@ export class SpatialViewportEngine {
 
     this.orbit = new OrbitControls(this.activeCamera, this.renderer.domElement);
     this.orbit.enableDamping = true;
-    this.orbit.dampingFactor = 0.07;
-    this.orbit.target.set(0, 0.55, 0);
-    this.orbit.maxDistance = 42;
-    this.orbit.minDistance = 0.4;
+    this.orbit.dampingFactor = 0.09;
+    this.orbit.enableZoom = false; // Handled manually for zoom-to-cursor (Feature 6)!
+    this.orbit.target.set(0, 0.5, 0);
+    this.orbit.maxDistance = 60;
+    this.orbit.minDistance = 0.25;
     this.orbit.update();
 
     this.transform = new TransformControls(this.activeCamera, this.renderer.domElement);
-    this.transform.setSize(0.78);
+    this.transform.setSize(0.75);
     this.transform.addEventListener('dragging-changed', (e) => {
       const dragging = Boolean(e.value);
       this.gizmoDragging = dragging;
@@ -228,13 +255,14 @@ export class SpatialViewportEngine {
     dom.addEventListener('pointerdown', this.handlePointerDown);
     dom.addEventListener('pointermove', this.handlePointerMove);
     dom.addEventListener('pointerup', this.handlePointerUp);
+    dom.addEventListener('wheel', this.handleWheel, { passive: false });
     dom.addEventListener('dblclick', this.handleDoubleClick);
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
 
-    // Initial sync across all slices
     this.syncEnvironment();
+    this.syncSectionPlane();
     this.syncObjects();
     this.syncSelectionAndGizmo();
     this.syncDrawPlane();
@@ -253,7 +281,6 @@ export class SpatialViewportEngine {
     const meshes: THREE.Mesh[] = [];
     this.objectsRoot.traverse((node) => {
       if (node instanceof THREE.Mesh && node.userData?.objectId && node.visible) {
-        // Confirm ancestors are visible too
         let curr: THREE.Object3D | null = node.parent;
         let vis = true;
         while (curr && curr !== this.objectsRoot) {
@@ -269,14 +296,10 @@ export class SpatialViewportEngine {
     return meshes;
   }
 
-  /**
-   * Selective slice subscriptions (F2).
-   * High-frequency `telemetry` updates never enter any of these listeners.
-   */
   private subscribeSlices(): void {
     const sub = useSceneStore.subscribe;
+    const csub = useCadStore.subscribe;
 
-    // 1. Active workspace objects
     this.unsubscribers.push(
       sub(
         (s) => s.workspaces.find((w) => w.id === s.activeWorkspaceId)?.objects,
@@ -287,8 +310,6 @@ export class SpatialViewportEngine {
         },
       ),
     );
-
-    // 2. Selection & active tool (gizmo attachment)
     this.unsubscribers.push(
       sub(
         (s) => ({ selectedIds: s.selectedIds, activeTool: s.activeTool }),
@@ -305,30 +326,42 @@ export class SpatialViewportEngine {
         },
       ),
     );
-
-    // 3. Environment & projection toggles
     this.unsubscribers.push(
       sub(
         (s) => ({
           cameraProjection: s.cameraProjection,
           showGrid: s.showGrid,
           showAxes: s.showAxes,
-          showParticles: s.showParticles,
-          workspaceMode: s.workspaceMode,
         }),
         () => this.syncEnvironment(),
         {
           equalityFn: (a, b) =>
             a.cameraProjection === b.cameraProjection &&
             a.showGrid === b.showGrid &&
-            a.showAxes === b.showAxes &&
-            a.showParticles === b.showParticles &&
-            a.workspaceMode === b.workspaceMode,
+            a.showAxes === b.showAxes,
         },
       ),
     );
-
-    // 4. Drawing plane guide
+    this.unsubscribers.push(
+      csub(
+        (s) => s.theme,
+        () => this.syncEnvironment(),
+      ),
+    );
+    this.unsubscribers.push(
+      csub(
+        (s) => s.sectionView,
+        () => this.syncSectionPlane(),
+      ),
+    );
+    this.unsubscribers.push(
+      csub(
+        (s) => s.pendingView,
+        (pv) => {
+          if (pv) this.applyStandardView(pv.view);
+        },
+      ),
+    );
     this.unsubscribers.push(
       sub(
         (s) => ({ drawPlane: s.drawPlane, drawOffset: s.drawOffset, activeTool: s.activeTool }),
@@ -341,8 +374,6 @@ export class SpatialViewportEngine {
         },
       ),
     );
-
-    // 5. Pending box preview
     this.unsubscribers.push(
       sub(
         (s) => s.pendingBox,
@@ -352,8 +383,6 @@ export class SpatialViewportEngine {
         },
       ),
     );
-
-    // 6. Active stroke preview
     this.unsubscribers.push(
       sub(
         (s) => s.activeStrokePoints,
@@ -363,8 +392,6 @@ export class SpatialViewportEngine {
         },
       ),
     );
-
-    // 7. Measurements & draft points
     this.unsubscribers.push(
       sub(
         (s) => ({
@@ -379,8 +406,6 @@ export class SpatialViewportEngine {
         },
       ),
     );
-
-    // 8. Mesh edit sub-elements
     this.unsubscribers.push(
       sub(
         (s) => ({ mode: s.meshEditMode, sel: s.selectedSubElement }),
@@ -388,8 +413,6 @@ export class SpatialViewportEngine {
         { equalityFn: (a, b) => a.mode === b.mode && a.sel?.index === b.sel?.index },
       ),
     );
-
-    // 9. Focus camera requests
     this.unsubscribers.push(
       sub(
         (s) => s.focusCounter,
@@ -402,10 +425,24 @@ export class SpatialViewportEngine {
     if (this.disposed) return;
     this.syncCounts.environment++;
     const store = useSceneStore.getState();
+    const theme = useCadStore.getState().theme;
+    const palette = CAD_COLORS[theme];
+
+    this.scene.background = new THREE.Color(palette.viewportBg);
+    this.scene.remove(this.gridHelper);
+    this.gridHelper.geometry.dispose();
+    (Array.isArray(this.gridHelper.material)
+      ? this.gridHelper.material
+      : [this.gridHelper.material]
+    ).forEach((m) => m.dispose());
+    this.gridHelper = createCadGrid(12, 24, theme);
+    this.gridHelper.visible = store.showGrid;
+    this.scene.add(this.gridHelper);
+
+    this.axesGroup.visible = store.showAxes;
 
     const wantOrtho = store.cameraProjection === 'orthographic';
     if (wantOrtho && this.activeCamera !== this.orthoCamera) {
-      // B26: Preserve framing distance & zoom when switching Perspective -> Orthographic.
       const dist = this.perspCamera.position.distanceTo(this.orbit.target);
       const visibleHeight = 2 * dist * Math.tan((this.perspCamera.fov * Math.PI) / 360);
       const aspect = this.lastWidth / this.lastHeight;
@@ -422,7 +459,8 @@ export class SpatialViewportEngine {
       this.transform.camera = this.activeCamera;
       this.orbit.update();
     } else if (!wantOrtho && this.activeCamera !== this.perspCamera) {
-      const visibleHeight = (this.orthoCamera.top - this.orthoCamera.bottom) / Math.max(0.05, this.orthoCamera.zoom);
+      const visibleHeight =
+        (this.orthoCamera.top - this.orthoCamera.bottom) / Math.max(0.05, this.orthoCamera.zoom);
       const dist = Math.max(0.6, visibleHeight / (2 * Math.tan((this.perspCamera.fov * Math.PI) / 360)));
       const dir = new THREE.Vector3().subVectors(this.orthoCamera.position, this.orbit.target).normalize();
       if (dir.lengthSq() < 0.01) dir.set(1, 0.7, 1).normalize();
@@ -434,12 +472,68 @@ export class SpatialViewportEngine {
       this.orbit.update();
     }
 
-    this.gridMesh.visible = store.showGrid;
-    this.axesGroup.visible = store.showAxes;
-    this.particles.visible = store.showParticles;
-    this.scanEnabled = store.workspaceMode === 'creative';
-    const gridUniforms = (this.gridMesh.material as THREE.ShaderMaterial).uniforms;
-    gridUniforms.uScanEnabled.value = this.scanEnabled ? 1.0 : 0.0;
+    this.syncSelectionAndGizmo();
+  }
+
+  /** Feature 9: Section view clipping plane + indicator quad. */
+  private syncSectionPlane(): void {
+    const sv = useCadStore.getState().sectionView;
+    if (!sv.enabled) {
+      this.activeClippingPlanes = [];
+      this.sectionIndicator.visible = false;
+    } else {
+      const normal =
+        sv.axis === 'x'
+          ? new THREE.Vector3(-1, 0, 0)
+          : sv.axis === 'y'
+            ? new THREE.Vector3(0, -1, 0)
+            : new THREE.Vector3(0, 0, -1);
+      this.sectionPlane.set(normal, sv.offset);
+      this.activeClippingPlanes = [this.sectionPlane];
+
+      this.sectionIndicator.visible = true;
+      this.sectionIndicator.rotation.set(0, 0, 0);
+      if (sv.axis === 'x') {
+        this.sectionIndicator.rotation.y = Math.PI / 2;
+        this.sectionIndicator.position.set(sv.offset, 0.8, 0);
+      } else if (sv.axis === 'y') {
+        this.sectionIndicator.rotation.x = Math.PI / 2;
+        this.sectionIndicator.position.set(0, sv.offset, 0);
+      } else {
+        this.sectionIndicator.position.set(0, 0.8, sv.offset);
+      }
+    }
+
+    for (const entry of this.nodeMap.values()) {
+      if (entry.mesh) {
+        const mat = entry.mesh.material as THREE.MeshStandardMaterial;
+        mat.clippingPlanes = this.activeClippingPlanes;
+        mat.needsUpdate = true;
+      }
+      if (entry.edges) {
+        const em = entry.edges.material as THREE.LineBasicMaterial;
+        em.clippingPlanes = this.activeClippingPlanes;
+        em.needsUpdate = true;
+      }
+    }
+  }
+
+  /** Feature 6: Standard CAD views triggered from ViewCube or number keys. */
+  public applyStandardView(view: ViewPreset): void {
+    const target = this.orbit.target.clone();
+    const dist = Math.max(2.5, this.activeCamera.position.distanceTo(target));
+    const dirs: Record<ViewPreset, THREE.Vector3> = {
+      top: new THREE.Vector3(0, 1, 0.001),
+      bottom: new THREE.Vector3(0, -1, 0.001),
+      front: new THREE.Vector3(0, 0, 1),
+      back: new THREE.Vector3(0, 0, -1),
+      right: new THREE.Vector3(1, 0, 0),
+      left: new THREE.Vector3(-1, 0, 0),
+      iso: new THREE.Vector3(1, 0.78, 1.15).normalize(),
+    };
+    this.activeCamera.position.copy(target).addScaledVector(dirs[view].normalize(), dist);
+    this.activeCamera.lookAt(target);
+    this.orbit.update();
   }
 
   private syncDrawPlane(): void {
@@ -466,25 +560,22 @@ export class SpatialViewportEngine {
     );
   }
 
-  /** Sync real nested `THREE.Group` scene graph (F3) using numeric `geometryRevision` (F2). */
   private syncObjects(): void {
     if (this.disposed) return;
     this.syncCounts.objects++;
-    const store = useSceneStore.getState();
-    const ws = store.getActiveWorkspace();
+    const ws = useSceneStore.getState().getActiveWorkspace();
     const objects = ws.objects;
     const activeIds = new Set<string>();
+    const theme = useCadStore.getState().theme;
+    const palette = CAD_COLORS[theme];
 
-    // Pass 1: create or update node geometry/local transforms
     for (const obj of objects) {
       activeIds.add(obj.id);
       const rev = obj.geometryRevision ?? 1;
       let entry = this.nodeMap.get(obj.id);
 
       if (!entry || entry.kind !== obj.kind) {
-        if (entry) {
-          this.disposeNode(entry);
-        }
+        if (entry) this.disposeNode(entry);
         const group = new THREE.Group();
         group.name = obj.name;
         group.userData.objectId = obj.id;
@@ -493,14 +584,16 @@ export class SpatialViewportEngine {
 
         if (obj.kind !== 'group') {
           const geo = buildGeometry(obj.kind, obj.params);
-          const mat = createHologramMaterial(obj.color, obj.opacity, false);
+          const bodyColor = obj.color || palette.defaultBody;
+          const mat = createCadBodyMaterial(bodyColor, obj.opacity, this.activeClippingPlanes);
           mesh = new THREE.Mesh(geo, mat);
           mesh.userData.objectId = obj.id;
-          const edgeGeo = new THREE.EdgesGeometry(geo, 30);
+          const edgeGeo = new THREE.EdgesGeometry(geo, 38);
           const edgeMat = new THREE.LineBasicMaterial({
-            color: new THREE.Color(obj.color),
+            color: new THREE.Color(palette.edgeDefault),
             transparent: true,
-            opacity: 0.48,
+            opacity: 0.72,
+            clippingPlanes: this.activeClippingPlanes,
           });
           edges = new THREE.LineSegments(edgeGeo, edgeMat);
           group.add(mesh);
@@ -515,7 +608,7 @@ export class SpatialViewportEngine {
         entry.edges.geometry.dispose();
         const nextGeo = buildGeometry(obj.kind, obj.params);
         entry.mesh.geometry = nextGeo;
-        entry.edges.geometry = new THREE.EdgesGeometry(nextGeo, 30);
+        entry.edges.geometry = new THREE.EdgesGeometry(nextGeo, 38);
         entry.geometryRevision = rev;
       }
 
@@ -528,7 +621,6 @@ export class SpatialViewportEngine {
       entry.group.name = obj.name;
     }
 
-    // Pass 2: remove deleted nodes
     for (const [id, entry] of this.nodeMap.entries()) {
       if (!activeIds.has(id)) {
         this.disposeNode(entry);
@@ -536,7 +628,6 @@ export class SpatialViewportEngine {
       }
     }
 
-    // Pass 3: wire parent-child THREE.Group hierarchy
     for (const obj of objects) {
       const entry = this.nodeMap.get(obj.id);
       if (!entry) continue;
@@ -551,17 +642,11 @@ export class SpatialViewportEngine {
   }
 
   private disposeNode(entry: SceneNodeEntry): void {
-    if (this.transform.object === entry.group) {
-      this.transform.detach();
-    }
-    // Re-parent surviving children to root before removing this group
+    if (this.transform.object === entry.group) this.transform.detach();
     while (entry.group.children.length > 0) {
       const child = entry.group.children[0];
-      if (child === entry.mesh || child === entry.edges) {
-        entry.group.remove(child);
-      } else {
-        this.objectsRoot.add(child);
-      }
+      if (child === entry.mesh || child === entry.edges) entry.group.remove(child);
+      else this.objectsRoot.add(child);
     }
     entry.group.parent?.remove(entry.group);
     if (entry.mesh) {
@@ -580,20 +665,31 @@ export class SpatialViewportEngine {
     const store = useSceneStore.getState();
     const ws = store.getActiveWorkspace();
     const selectedSet = new Set(store.selectedIds);
+    const palette = CAD_COLORS[useCadStore.getState().theme];
 
     for (const obj of ws.objects) {
       const entry = this.nodeMap.get(obj.id);
       if (!entry || !entry.mesh || !entry.edges) continue;
       const isSelected = selectedSet.has(obj.id);
-      const mat = entry.mesh.material as THREE.ShaderMaterial;
-      mat.uniforms.uColor.value.set(obj.color);
-      mat.uniforms.uOpacity.value = obj.wireframe ? 0.04 : obj.opacity;
-      mat.uniforms.uSelected.value = isSelected ? 1.0 : 0.0;
-      mat.uniforms.uScanEnabled.value = this.scanEnabled ? 1.0 : 0.0;
+      const isHovered = this.hoveredObjectId === obj.id && !isSelected;
 
-      const edgeMat = entry.edges.material as THREE.LineBasicMaterial;
-      edgeMat.color.set(isSelected ? '#edf2f7' : obj.color);
-      edgeMat.opacity = isSelected ? 0.94 : obj.wireframe ? 0.85 : 0.48;
+      const mat = entry.mesh.material as THREE.MeshStandardMaterial;
+      const baseColor = new THREE.Color(obj.color || palette.defaultBody);
+      if (isSelected) {
+        baseColor.lerp(new THREE.Color(palette.selectionTint), 0.35);
+      } else if (isHovered) {
+        baseColor.lerp(new THREE.Color(palette.hoverTint), 0.25);
+      }
+      mat.color.copy(baseColor);
+      mat.wireframe = obj.wireframe;
+      mat.transparent = obj.opacity < 0.99;
+      mat.opacity = Math.max(0.15, obj.opacity);
+
+      const em = entry.edges.material as THREE.LineBasicMaterial;
+      em.color.set(
+        isSelected ? palette.edgeSelected : isHovered ? palette.edgeHover : palette.edgeDefault,
+      );
+      em.opacity = isSelected || isHovered ? 0.98 : 0.72;
     }
 
     const mode = store.activeTool;
@@ -620,7 +716,6 @@ export class SpatialViewportEngine {
     this.trackingMs = detectMs;
   }
 
-  /** B21: Clear all transient hand cursor, grab, and two-hand state (e.g. when stopping camera). */
   public clearHandState(): void {
     this.overlays.handCursorMesh.visible = false;
     if (this.lastHandPinching) {
@@ -633,9 +728,9 @@ export class SpatialViewportEngine {
     }
     this.lastWasTwoHand = false;
     this.lastHandHoverWorld = null;
+    useCadStore.getState().setHandActionCue('Camera stopped — mouse & keyboard active.');
   }
 
-  /** Feed real MediaPipe hand gesture snapshot into the unified tool state machine. */
   applyGestureSnapshot(snapshot: GestureSnapshot): void {
     const store = useSceneStore.getState();
     const cal = store.calibration;
@@ -653,7 +748,7 @@ export class SpatialViewportEngine {
         const dir = ev.gesture === 'swipe_right' ? 1 : -1;
         const nextIdx = (idx + dir + TOOL_CYCLE.length) % TOOL_CYCLE.length;
         store.setActiveTool(TOOL_CYCLE[nextIdx]);
-        store.pushToast(`Gesture switched tool → ${TOOL_CYCLE[nextIdx].replace('_', ' ')}.`, 'info');
+        store.pushToast(`Tool → ${TOOL_CYCLE[nextIdx].replace('_', ' ')}`, 'info');
       } else if (ev.gesture === 'three_finger') {
         store.undo();
       } else if (ev.gesture === 'open_palm') {
@@ -668,15 +763,14 @@ export class SpatialViewportEngine {
       }
     }
 
-    // Two-hand proportional scale + translate + rotate (single undo transaction)
     const th = snapshot.twoHand;
     if (th && th.active && store.selectedIds.length > 0) {
       const ws = store.getActiveWorkspace();
       const obj = ws.objects.find((o) => o.id === store.selectedIds[0] && !o.locked);
       if (obj) {
-        // B20: Reset stale single-hand pinch state entering two-hand mode.
         this.lastHandPinching = false;
         this.lastWasTwoHand = true;
+        useCadStore.getState().setHandActionCue(`Two-hand → Scale / Rotate "${obj.name}"`);
         if (!this.twoHandStart || this.twoHandStart.objectId !== obj.id) {
           store.beginTransaction(`Two-hand transform ${obj.name}`);
           this.twoHandStart = {
@@ -717,7 +811,6 @@ export class SpatialViewportEngine {
         store.commitTransaction();
         this.twoHandStart = null;
       }
-      // B20: Reset pinch state leaving two-hand mode so release never fires a stray click.
       this.lastWasTwoHand = false;
       this.lastHandPinching = true;
       return;
@@ -729,10 +822,10 @@ export class SpatialViewportEngine {
     if (!domHand || !domState) return;
 
     const cursorPt = domState.pinching ? domHand.pinchPoint : domHand.indexTip;
-    const ndcX = clamp((cursorPt.x * 2 - 1) * cal.cursorSensitivity, -1, 1);
-    const ndcY = clamp((-(cursorPt.y * 2 - 1)) * cal.cursorSensitivity, -1, 1);
-    const ndc = new THREE.Vector2(ndcX, ndcY);
-
+    const ndc = new THREE.Vector2(
+      clamp((cursorPt.x * 2 - 1) * cal.cursorSensitivity, -1, 1),
+      clamp((-(cursorPt.y * 2 - 1)) * cal.cursorSensitivity, -1, 1),
+    );
     const worldHit = this.picker.raycastWorkspace(
       ndc,
       this.activeCamera,
@@ -743,27 +836,37 @@ export class SpatialViewportEngine {
       this.overlays.handCursorMesh.position.set(...worldHit.point);
       this.overlays.handCursorMesh.lookAt(this.activeCamera.position);
       this.overlays.handCursorMesh.visible = true;
-      (this.overlays.handCursorMesh.material as THREE.MeshBasicMaterial).color.setHex(
-        domState.pinching ? 0x34d399 : 0x22d3ee,
+      (this.overlays.handCursorMesh.material as THREE.MeshBasicMaterial).color.set(
+        domState.pinching ? '#1E7E4E' : '#1668C5',
       );
       this.lastSnap = worldHit;
       this.lastHandHoverWorld = worldHit.point;
     }
+
+    // Feature 10: On-screen pre-commit action cue
+    const cueAction =
+      domState.activeGesture === 'three_finger'
+        ? 'Hold 3 fingers → Undo'
+        : domState.activeGesture === 'open_palm'
+          ? 'Open palm → Cancel / release'
+          : store.activeTool === 'measure_distance'
+            ? 'Pinch → Place measurement point'
+            : store.activeTool === 'draw'
+              ? 'Pinch & move → Draw stroke'
+              : worldHit?.objectId
+                ? `Pinch → Grab / select "${store.getActiveWorkspace().objects.find((o) => o.id === worldHit.objectId)?.name ?? 'body'}"`
+                : `Pinch → ${store.activeTool.replace('_', ' ')}`;
+    useCadStore.getState().setHandActionCue(cueAction);
 
     const tool = this.getActiveTool();
     const justPressed = domState.pinching && !this.lastHandPinching;
     const justReleased = !domState.pinching && this.lastHandPinching;
     const toolEvent = { source: 'hand' as const, ndc, rawCursorY: cursorPt.y };
 
-    if (justPressed) {
-      tool.onDown(toolEvent, this.toolContext);
-    } else if (domState.pinching) {
-      tool.onMove(toolEvent, this.toolContext);
-    } else if (justReleased) {
-      tool.onUp(toolEvent, this.toolContext);
-    } else {
-      tool.onMove(toolEvent, this.toolContext);
-    }
+    if (justPressed) tool.onDown(toolEvent, this.toolContext);
+    else if (domState.pinching) tool.onMove(toolEvent, this.toolContext);
+    else if (justReleased) tool.onUp(toolEvent, this.toolContext);
+    else tool.onMove(toolEvent, this.toolContext);
 
     this.lastHandPinching = domState.pinching;
   }
@@ -776,13 +879,40 @@ export class SpatialViewportEngine {
     commitStrokeToStore(asExtrudedSolid);
   }
 
-  private updatePointerNDC(ev: PointerEvent): void {
+  private updatePointerNDC(ev: PointerEvent | WheelEvent): void {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.pointerNDC.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
     this.pointerNDC.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
   }
 
-  // B13: Only commit click/placement/select actions on pointerup if pointer moved < 4 px!
+  /** Feature 6: Zoom smoothly toward the pointed cursor location. */
+  private handleWheel = (ev: WheelEvent): void => {
+    ev.preventDefault();
+    this.updatePointerNDC(ev);
+    const zoomFactor = ev.deltaY < 0 ? 0.88 : 1.14;
+    const hit = this.picker.raycastWorkspace(
+      this.pointerNDC,
+      this.activeCamera,
+      this.getPickableMeshes(),
+      false,
+    );
+
+    if (this.activeCamera instanceof THREE.OrthographicCamera) {
+      this.activeCamera.zoom = clamp(this.activeCamera.zoom / zoomFactor, 0.12, 30);
+      this.activeCamera.updateProjectionMatrix();
+      return;
+    }
+
+    const pivot = hit ? new THREE.Vector3(...hit.point) : this.orbit.target.clone();
+    const cam = this.activeCamera;
+    const offset = cam.position.clone().sub(pivot).multiplyScalar(zoomFactor);
+    if (offset.length() >= 0.25 && offset.length() <= 60) {
+      cam.position.copy(pivot).add(offset);
+      this.orbit.target.lerp(pivot, ev.deltaY < 0 ? 0.16 : 0.04);
+      this.orbit.update();
+    }
+  };
+
   private isImmediateDragTool(): boolean {
     const tool = useSceneStore.getState().activeTool;
     return tool === 'draw' && useSceneStore.getState().drawSubMode === 'freehand';
@@ -793,6 +923,15 @@ export class SpatialViewportEngine {
     this.updatePointerNDC(ev);
     this.pointerDownClient = { x: ev.clientX, y: ev.clientY };
     this.pointerDragged = false;
+
+    // Feature 5: Shift + drag starts box selection (window or crossing)
+    if (ev.shiftKey && useSceneStore.getState().activeTool === 'select') {
+      this.boxSelecting = true;
+      this.boxStartClient = { x: ev.clientX, y: ev.clientY };
+      this.orbit.enabled = false;
+      return;
+    }
+
     if (this.isImmediateDragTool()) {
       this.getActiveTool().onDown(
         { source: 'mouse', ndc: this.pointerNDC.clone(), shiftKey: ev.shiftKey },
@@ -803,11 +942,40 @@ export class SpatialViewportEngine {
 
   private handlePointerMove = (ev: PointerEvent): void => {
     this.updatePointerNDC(ev);
+
+    if (this.boxSelecting && this.boxStartClient) {
+      const rect = this.container.getBoundingClientRect();
+      const x1 = this.boxStartClient.x - rect.left;
+      const y1 = this.boxStartClient.y - rect.top;
+      const x2 = ev.clientX - rect.left;
+      const y2 = ev.clientY - rect.top;
+      this.onBoxSelect?.({
+        left: Math.min(x1, x2),
+        top: Math.min(y1, y2),
+        width: Math.abs(x2 - x1),
+        height: Math.abs(y2 - y1),
+        crossing: x2 < x1,
+      });
+      return;
+    }
+
     if (this.pointerDownClient && !this.pointerDragged) {
       if (Math.hypot(ev.clientX - this.pointerDownClient.x, ev.clientY - this.pointerDownClient.y) >= 4) {
         this.pointerDragged = true;
       }
     }
+
+    // Feature 5: Hover pre-highlight
+    const pickedHover = this.picker.pickObjectId(
+      this.pointerNDC,
+      this.activeCamera,
+      this.getPickableMeshes(),
+    );
+    if (pickedHover !== this.hoveredObjectId) {
+      this.hoveredObjectId = pickedHover;
+      this.syncSelectionAndGizmo();
+    }
+
     this.getActiveTool().onMove(
       { source: 'mouse', ndc: this.pointerNDC.clone(), shiftKey: ev.shiftKey },
       this.toolContext,
@@ -817,6 +985,34 @@ export class SpatialViewportEngine {
   private handlePointerUp = (ev: PointerEvent): void => {
     if (ev.button !== 0) return;
     this.updatePointerNDC(ev);
+
+    if (this.boxSelecting && this.boxStartClient) {
+      const rect = this.container.getBoundingClientRect();
+      const minX = Math.min(this.boxStartClient.x, ev.clientX) - rect.left;
+      const maxX = Math.max(this.boxStartClient.x, ev.clientX) - rect.left;
+      const minY = Math.min(this.boxStartClient.y, ev.clientY) - rect.top;
+      const maxY = Math.max(this.boxStartClient.y, ev.clientY) - rect.top;
+
+      const selected: string[] = [];
+      const corner = new THREE.Vector3();
+      for (const [id, entry] of this.nodeMap.entries()) {
+        if (!entry.mesh || !entry.group.visible) continue;
+        const box = new THREE.Box3().setFromObject(entry.mesh);
+        const center = box.getCenter(corner).project(this.activeCamera);
+        const sx = (center.x * 0.5 + 0.5) * this.lastWidth;
+        const sy = (-center.y * 0.5 + 0.5) * this.lastHeight;
+        if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) {
+          selected.push(id);
+        }
+      }
+      if (selected.length > 0) useSceneStore.getState().selectIds(selected);
+      this.boxSelecting = false;
+      this.boxStartClient = null;
+      this.onBoxSelect?.(null);
+      this.orbit.enabled = true;
+      return;
+    }
+
     const wasImmediate = this.isImmediateDragTool();
     const moved = this.pointerDragged;
     this.pointerDownClient = null;
@@ -828,7 +1024,6 @@ export class SpatialViewportEngine {
         this.toolContext,
       );
     } else if (!moved && !this.gizmoDragging) {
-      // Pure click (< 4px movement): run down + up cleanly so orbiting never clears selection or spawns!
       const evData = { source: 'mouse' as const, ndc: this.pointerNDC.clone(), shiftKey: ev.shiftKey };
       const tool = this.getActiveTool();
       tool.onDown(evData, this.toolContext);
@@ -836,13 +1031,27 @@ export class SpatialViewportEngine {
     }
   };
 
-  private handleDoubleClick = (): void => {
+  private handleDoubleClick = (ev: MouseEvent): void => {
     const store = useSceneStore.getState();
     if (store.activeTool === 'draw' && store.activeStrokePoints.length >= 2) {
       this.commitActiveStroke(store.drawSubMode === 'closed_profile');
-    } else if (store.activeTool === 'box' && store.pendingBox) {
+      return;
+    }
+    if (store.activeTool === 'box' && store.pendingBox) {
       this.finalizePendingBox();
       this.orbit.enabled = true;
+      return;
+    }
+    // Feature 6: Double-click sets orbit pivot to the pointed spot!
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((ev.clientX - rect.left) / rect.width) * 2 - 1,
+      -((ev.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    const hit = this.picker.raycastWorkspace(ndc, this.activeCamera, this.getPickableMeshes(), false);
+    if (hit) {
+      this.orbit.target.set(hit.point[0], hit.point[1], hit.point[2]);
+      this.orbit.update();
     }
   };
 
@@ -865,8 +1074,8 @@ export class SpatialViewportEngine {
     const store = useSceneStore.getState();
     const id = store.selectedIds[0];
     if (!id) {
-      this.orbit.target.set(0, 0.55, 0);
-      this.activeCamera.position.set(4.2, 3.1, 4.9);
+      this.orbit.target.set(0, 0.5, 0);
+      this.activeCamera.position.set(4.0, 3.0, 4.6);
       if (this.activeCamera instanceof THREE.OrthographicCamera) {
         this.activeCamera.zoom = 1;
         this.activeCamera.updateProjectionMatrix();
@@ -878,21 +1087,26 @@ export class SpatialViewportEngine {
     if (!entry) return;
     const box = new THREE.Box3().setFromObject(entry.group);
     if (box.isEmpty()) {
-      box.setFromCenterAndSize(entry.group.getWorldPosition(new THREE.Vector3()), new THREE.Vector3(1, 1, 1));
+      box.setFromCenterAndSize(
+        entry.group.getWorldPosition(new THREE.Vector3()),
+        new THREE.Vector3(1, 1, 1),
+      );
     }
     const center = new THREE.Vector3();
     const size = new THREE.Vector3();
     box.getCenter(center);
     box.getSize(size);
     const radius = Math.max(0.5, size.length() * 0.5);
-    const dir = new THREE.Vector3().subVectors(this.activeCamera.position, this.orbit.target).normalize();
+    const dir = new THREE.Vector3()
+      .subVectors(this.activeCamera.position, this.orbit.target)
+      .normalize();
     if (dir.lengthSq() < 0.01) dir.set(1, 0.7, 1).normalize();
     this.orbit.target.copy(center);
     this.activeCamera.position.copy(center).addScaledVector(dir, radius * 3.1);
-    // B26: Also fit zoom cleanly in orthographic projection!
     if (this.activeCamera instanceof THREE.OrthographicCamera) {
       const frustumH = this.activeCamera.top - this.activeCamera.bottom;
-      const targetSpan = Math.max(size.y, size.x / Math.max(0.5, this.lastWidth / this.lastHeight)) * 1.6;
+      const targetSpan =
+        Math.max(size.y, size.x / Math.max(0.5, this.lastWidth / this.lastHeight)) * 1.6;
       this.activeCamera.zoom = clamp(frustumH / Math.max(0.2, targetSpan), 0.15, 25);
       this.activeCamera.updateProjectionMatrix();
     }
@@ -909,7 +1123,7 @@ export class SpatialViewportEngine {
     this.perspCamera.aspect = aspect;
     this.perspCamera.updateProjectionMatrix();
 
-    const frustum = 6.2;
+    const frustum = 5.4;
     this.orthoCamera.left = (-frustum * aspect) / 2;
     this.orthoCamera.right = (frustum * aspect) / 2;
     this.orthoCamera.top = frustum / 2;
@@ -924,21 +1138,6 @@ export class SpatialViewportEngine {
     this.rafId = requestAnimationFrame(this.animate);
 
     const frameStart = performance.now();
-    const elapsed = this.clock.getElapsedTime();
-
-    if (this.scanEnabled) {
-      const gMat = this.gridMesh.material as THREE.ShaderMaterial;
-      gMat.uniforms.uTime.value = elapsed;
-      for (const entry of this.nodeMap.values()) {
-        if (entry.mesh) {
-          (entry.mesh.material as THREE.ShaderMaterial).uniforms.uTime.value = elapsed;
-        }
-      }
-      if (this.particles.visible) {
-        this.particles.rotation.y = elapsed * 0.018;
-      }
-    }
-
     this.orbit.update();
     this.renderer.render(this.scene, this.activeCamera);
 
@@ -1019,17 +1218,13 @@ export class SpatialViewportEngine {
     dom.removeEventListener('pointerdown', this.handlePointerDown);
     dom.removeEventListener('pointermove', this.handlePointerMove);
     dom.removeEventListener('pointerup', this.handlePointerUp);
+    dom.removeEventListener('wheel', this.handleWheel);
     dom.removeEventListener('dblclick', this.handleDoubleClick);
     this.orbit.dispose();
     this.transform.dispose();
     this.overlays.dispose();
     this.scene.traverse((obj) => {
-      if (
-        obj instanceof THREE.Mesh ||
-        obj instanceof THREE.Line ||
-        obj instanceof THREE.LineSegments ||
-        obj instanceof THREE.Points
-      ) {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.LineSegments) {
         obj.geometry.dispose();
         if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
         else obj.material.dispose();

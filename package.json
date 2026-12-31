@@ -11,10 +11,14 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-mono": "^6.0.2",
+    "@fontsource/ibm-plex-sans": "^6.0.2",
     "@mediapipe/tasks-vision": "^0.10.22-rc.20250304",
     "lucide-react": "^0.546.0",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
+    "replicad": "^1.2.2",
+    "replicad-opencascadejs": "^1.2.1",
     "three": "^0.180.0",
     "three-bvh-csg": "^0.0.19",
     "three-mesh-bvh": "^0.9.11",
@@ -26,7 +30,7 @@
     "@types/three": "^0.180.0",
     "@vitejs/plugin-react": "^5.0.2",
     "typescript": "^5.9.2",
-    "vitest": "^3.2.4",
-    "vite": "^7.1.5"
+    "vite": "^7.1.5",
+    "vitest": "^3.2.4"
   }
 }
