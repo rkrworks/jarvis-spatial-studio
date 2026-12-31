@@ -20,6 +20,7 @@ import {
 import type { CameraStatus } from '../types/spatial';
 import { useSceneStore } from '../scene/sceneStore';
 import { useCadStore, type RibbonTab } from '../scene/cadStore';
+import { useCameraModeStore } from '../cameraMode/cameraModeStore';
 import { exportSceneToGLB, exportSceneToOBJ, exportWorkspaceJSON } from '../geometry/exporters';
 import { exportWorkspaceSTL, parseSTL } from '../geometry/stlIO';
 import { geometryKernel, scaledSolidToMeshData } from '../kernel/geometryKernel';
@@ -260,6 +261,17 @@ export function CadTopBar({ cameraStatus, onToggleCamera }: CadTopBarProps) {
         >
           <Search size={13} />
           <span>Search</span>
+        </button>
+
+        <button
+          type="button"
+          className="cad-btn cad-btn--active"
+          onClick={() => useCameraModeStore.getState().setAppMode('live_camera')}
+          title="Enter full-screen Live Camera spatial design mode"
+          aria-label="Enter Live Camera Mode"
+        >
+          <Camera size={13} />
+          <span>Live Camera</span>
         </button>
 
         <button

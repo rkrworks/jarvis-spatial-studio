@@ -56,9 +56,22 @@ Statuses: `done` | `partial` | `not started`
 | **41** | **`lock_selection`** | **pose** | **Toggle object lock state (store-enforced, 1 undo tx)** | **done (synth)** | **Tripod thumb-extended distinct from `three_finger` orbit** | **Required** |
 | **42** | **`toggle_precision_grid`** | **motion** | **Toggle floor grid visibility only (preserves snaps)** | **done (synth)** | **Stationary wrist flip `facing` sign change** | **Required** |
 
+## Live Camera Mode — Real-World Spatial Design
+
+| Phase | Item | Status | Notes |
+| --- | --- | --- | --- |
+| Phase 0–1 | Full-screen `Live Camera` mode reusing `CameraManager` | done | `src/ui/LiveCameraWorkspace.tsx`, `Camera-first` / `Spatial studio`, seamless CAD round-trip |
+| Phase 1 | Coordinate mapping single source of truth | done | `src/cameraMode/coordinateMap.ts` (`cover`/`contain`, mirror, aspect, hit-test corners/edges/center) |
+| Phase 2 | Zero-dependency quad/rect/square detector + tracker | done (synth) / pending (real cam) | `src/vision/quadDetector.ts` + `src/vision/quadTracker.ts` (dual-polarity adaptive threshold, convex hull, CW corner ordering, IoU duplicate merge, temporal smoothing & stable IDs, debug overlay) |
+| Phase 3 | Hand hover/pinch selection + corner/edge/center edits | done (synth/mouse) / pending (real cam) | Reuses existing MediaPipe tracker + ratio pinch (`0.42/0.58`); unstable detections blocked from selection |
+| Phase 4 | Rectangle → real 3D profile & extrusion (`MAKE 3D`) | done | `src/cameraMode/profileTo3D.ts`; live translucent 3D extrusion preview, depth/bevel controls, `thumbs_up` confirm / `open_palm` cancel, creates real undoable `extrusion` object in `useSceneStore` |
+| Phase 5 | Direct shape creation, snap indicators, measure & assemble | done | `rect`/`square`/`circle`/`ellipse`/`polygon`, corner/centre snaps, pixel vs calibrated measurements, Explode/Reassemble |
+| Phase 6 | Planar homography & known-size calibration | done | `src/calibration/homography.ts` (8-DOF DLT), separate `jarvis_camera_plane_cal_v1` storage, honest `px` vs `cm (cal)` labels |
+| Phase 7 | Settings, debug panel & graceful fallback | done | Raw/filtered/stable counts, CV/hand ms, FPS, resolution/device/mirror toggles, camera denied/unavailable recovery |
+
 ## Latest Verification
 - `tsc --noEmit`: exit `0`
-- `vitest run`: **10/10 test files, 71/71 tests passed** (`1.84s`; includes all 13 new gesture & store undo/redo tests, 9 pinch/42-gesture catalog tests, B-Rep kernel test, STL round-trip, Phase 0/1 tests)
-- `vite build`: exit `0` (`6.16s`)
-- Synthetic single-hand confusion summary (under restored Priority-1 ratio pinch `0.42/0.58`): `76.5%` (curled-index poses `fist`, `pinky_up`, `call_sign`, `ok_sign` overlap ratio pinch; `explode_assembly`/`reassemble_assembly` bypass this cleanly via true 3D `isFist` curl).
-- All 10 new gestures and updated 32-gesture actions are marked pending physical webcam verification.
+- `vitest run`: **11/11 test files, 80/80 tests passed** (`2.47s`; includes 9 Live Camera Mode CV/homography/mapping/3D tests, 13 new gesture & store undo/redo tests, 9 pinch/42-gesture tests, B-Rep kernel, STL round-trip)
+- `vite build`: exit `0` (`9.72s`)
+- Headless Chrome QA (`qa-live-camera.mjs`): `liveCamVisible: true`, `fallbackShown: true`, `drawerVisible: true`, `cadObjectsBefore: 3`, `cadObjectsAfter: 3`, `consoleErrors: []`
+- Real physical webcam verification of paper/book/monitor rectangle detection, lighting sensitivity, corner dragging by hand, and Intel Iris Xe FPS benchmark remains pending manual testing in Chrome/Edge.

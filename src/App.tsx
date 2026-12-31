@@ -19,6 +19,8 @@ import { MovableCameraPip } from './ui/MovableCameraPip';
 import { VoiceModal } from './ui/VoiceModal';
 import { SettingsModal } from './ui/SettingsModal';
 import { GestureLabModal } from './ui/GestureLabModal';
+import { LiveCameraWorkspace } from './ui/LiveCameraWorkspace';
+import { useCameraModeStore } from './cameraMode/cameraModeStore';
 
 const GUIDANCE_BY_TOOL: Record<string, string> = {
   select: 'Click a body to select · Shift+drag to box-select · Wheel zooms to cursor · Double-click sets orbit pivot.',
@@ -75,6 +77,8 @@ export function App() {
   const rightOpen = useCadStore((s) => s.rightOpen);
   const setPanelSize = useCadStore((s) => s.setPanelSize);
   const sketchActive = useCadStore((s) => s.sketchActive);
+  const appMode = useCameraModeStore((s) => s.appMode);
+  const setAppMode = useCameraModeStore((s) => s.setAppMode);
   const cameraZoomPct = useCadStore((s) => s.cameraZoomPct);
   const sectionView = useCadStore((s) => s.sectionView);
   const isolateSnapshot = useSceneStore((s) => s.isolateSnapshot);
@@ -327,6 +331,31 @@ export function App() {
     await trk.load();
   }, []);
 
+  const handleStartLiveCamera = useCallback(async (deviceId?: string, width = 640, height = 480) => {
+    const cam = cameraRef.current;
+    const trk = trackerRef.current;
+    if (!cam || !trk) return;
+    const ok = await cam.start({ deviceId, width, height, mirror: useCameraModeStore.getState().mirror });
+    if (!ok) {
+      useSceneStore.getState().pushToast('Camera unavailable — return to CAD or retry.', 'warn');
+      return;
+    }
+    await trk.load();
+  }, []);
+
+  const handleExitLiveCamera = useCallback(() => {
+    const cam = cameraRef.current;
+    const trk = trackerRef.current;
+    cam?.stop();
+    trk?.reset();
+    gestureRef.current?.reset();
+    engineRef.current?.clearHandState();
+    setTrackingStatus('idle');
+    setHandsCount(0);
+    setShowPip(false);
+    setAppMode('cad');
+  }, [setAppMode]);
+
   // Resizable panel drag handlers
   const startResize = (side: 'left' | 'right', startX: number) => {
     const startW = side === 'left' ? leftPanelW : rightPanelW;
@@ -451,6 +480,18 @@ export function App() {
         <SettingsModal />
         <GestureLabModal snapshotRef={latestSnapshotRef} />
       </main>
+
+      {appMode === 'live_camera' && (
+        <LiveCameraWorkspace
+          cameraRef={cameraRef}
+          trackerRef={trackerRef}
+          gestureRef={gestureRef}
+          cameraStatus={cameraStatus}
+          trackingStatus={trackingStatus}
+          onStartCamera={handleStartLiveCamera}
+          onStopAndExit={handleExitLiveCamera}
+        />
+      )}
 
       <TimelineBar
         cameraStatus={cameraStatus}
