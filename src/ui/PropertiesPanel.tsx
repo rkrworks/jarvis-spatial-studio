@@ -381,25 +381,30 @@ export function PropertiesPanel() {
           </div>
         )}
 
-        {/* Guided Hand Control Calibration (Part 1 metric v2 + Feature 10) */}
+        {/* Guided Hand Control Calibration (rolled back to responsive ratio pinch) */}
         <div className="prop-group">
           <h3 className="prop-title">Hand Guidance</h3>
           <p className="hint-text">{handActionCue}</p>
           <div style={{ fontSize: 11, fontWeight: 600 }}>{CALIBRATION_STEPS[calibrationStep]?.title}</div>
           <p className="hint-text">{CALIBRATION_STEPS[calibrationStep]?.desc}</p>
           <label className="slider-row">
-            <span>Pinch enter (3D cm)</span>
-            <span className="tabular">{(calibration.pinchEnterM * 100).toFixed(1)} cm</span>
+            <span>Pinch threshold (ratio)</span>
+            <span className="tabular">{calibration.pinchEnterRatio.toFixed(2)}</span>
           </label>
           <input
             type="range"
-            min="0.010"
-            max="0.028"
-            step="0.001"
-            value={calibration.pinchEnterM}
+            min="0.22"
+            max="0.70"
+            step="0.02"
+            value={calibration.pinchEnterRatio}
             onChange={(e) => {
               const v = Number(e.target.value);
-              updateCalibration({ pinchEnterM: v, pinchExitM: Math.max(v + 0.008, calibration.pinchExitM) });
+              updateCalibration({
+                pinchEnterRatio: v,
+                pinchExitRatio: Math.min(0.85, v + 0.14),
+                pinchScreenRatioEnter: v,
+                pinchScreenRatioExit: Math.min(0.85, v + 0.14),
+              });
             }}
           />
           <label className="check-row" style={{ marginTop: 4 }}>

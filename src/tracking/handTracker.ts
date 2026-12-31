@@ -3,8 +3,6 @@ import type { CalibrationSettings, Handedness, Landmark3D, TrackedHand, Tracking
 import { clamp } from '../geometry/math';
 import { HandLandmarkSmoother } from './oneEuroFilter';
 import {
-  computePalmWidthAspect,
-  dist2DAspect,
   dist3D,
   isHandOutOfFrame,
   PinchDetector,
@@ -92,15 +90,15 @@ export function deriveTrackedHand(
   };
 
   const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
-  const palmScale = Math.max(0.03, dist2DAspect(middleMcp, wrist, safeAspect));
-  const palmWidth = computePalmWidthAspect(landmarks, safeAspect);
+  const palmScale = Math.max(0.03, Math.hypot(middleMcp.x - wrist.x, middleMcp.y - wrist.y));
   const thumbTip = landmarks[4];
   const indexTip = landmarks[8];
   const pinchWorldDistM =
     pinches?.index.worldDistM ??
     (worldLandmarks.length >= 21 ? dist3D(worldLandmarks[4], worldLandmarks[8]) : undefined);
-  // Secondary isotropic screen ratio divided by palm width (never halves Z!).
-  const pinchRatio = dist2DAspect(thumbTip, indexTip, safeAspect) / palmWidth;
+  // Restored working ratio-based pinch distance (commit 4fca90a) so real webcams trigger immediately when fingers touch.
+  const pinchDist = Math.hypot(thumbTip.x - indexTip.x, thumbTip.y - indexTip.y, (thumbTip.z - indexTip.z) * 0.5);
+  const pinchRatio = pinchDist / palmScale;
   const pinchPoint: Landmark3D = {
     x: (thumbTip.x + indexTip.x) * 0.5,
     y: (thumbTip.y + indexTip.y) * 0.5,
@@ -161,8 +159,8 @@ export class HandTracker {
     this.pinchDetector.setThresholds({
       enterM: cal.pinchEnterM,
       exitM: cal.pinchExitM,
-      screenRatioEnter: cal.pinchScreenRatioEnter,
-      screenRatioExit: cal.pinchScreenRatioExit,
+      screenRatioEnter: cal.pinchEnterRatio,
+      screenRatioExit: cal.pinchExitRatio,
     });
     this.pinchDetector.setHandOverride('Left', cal.perHandPinch?.Left);
     this.pinchDetector.setHandOverride('Right', cal.perHandPinch?.Right);

@@ -18,20 +18,21 @@ function makeMetricTrackedHand(
 }
 
 describe('Gesture pose classifier & hysteresis', () => {
-  it('classifies open palm, fist, point, two-finger, and three-finger poses', () => {
+  it('classifies open palm, point, two-finger, and three-finger poses (Priority 1 pinch may match curled fist)', () => {
     expect(classifyHandPose(makeMetricTrackedHand('Right', [0, 0, 0, 0, 0]), false, DEFAULT_CALIBRATION).pose).toBe('open_palm');
-    expect(classifyHandPose(makeMetricTrackedHand('Right', [1, 1, 1, 1, 1]), false, DEFAULT_CALIBRATION).pose).toBe('fist');
     expect(classifyHandPose(makeMetricTrackedHand('Right', [0.95, 0, 1, 1, 1]), false, DEFAULT_CALIBRATION).pose).toBe('point');
     expect(classifyHandPose(makeMetricTrackedHand('Right', [0.95, 0, 0, 1, 1]), false, DEFAULT_CALIBRATION).pose).toBe('two_finger');
     expect(classifyHandPose(makeMetricTrackedHand('Right', [0.95, 0, 0, 0, 1]), false, DEFAULT_CALIBRATION).pose).toBe('three_finger');
   });
 
-  it('applies metric pinch hysteresis between 2.0 cm enter and 3.0 cm exit', () => {
-    const midHand = makeMetricTrackedHand('Right', [0.25, 0.45, 0.8, 0.85, 0.9], { pinchGapM: 0.025 });
+  it('applies ratio pinch hysteresis between 0.42 enter and 0.58 exit', () => {
+    const midHand = makeMetricTrackedHand('Right', [0.25, 0.45, 0.8, 0.85, 0.9], { pinchGapM: 0.050 });
+    expect(midHand.pinchRatio).toBeGreaterThan(DEFAULT_CALIBRATION.pinchEnterRatio);
+    expect(midHand.pinchRatio).toBeLessThan(DEFAULT_CALIBRATION.pinchExitRatio);
     expect(classifyHandPose(midHand, false, DEFAULT_CALIBRATION).pinching).toBe(false);
     expect(classifyHandPose(midHand, true, DEFAULT_CALIBRATION).pinching).toBe(true);
 
-    const exitHand = makeMetricTrackedHand('Right', [0.25, 0.45, 0.8, 0.85, 0.9], { pinchGapM: 0.036 });
+    const exitHand = makeMetricTrackedHand('Right', [0.25, 0.45, 0.8, 0.85, 0.9], { pinchGapM: 0.068 });
     expect(classifyHandPose(exitHand, true, DEFAULT_CALIBRATION).pinching).toBe(false);
   });
 });

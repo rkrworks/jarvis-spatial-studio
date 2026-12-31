@@ -51,8 +51,8 @@ import { getDescendants, isEffectivelyLocked } from './sceneGraph';
 
 const STORAGE_KEY_WORKSPACES = 'jarvis_spatial_workspaces_v1';
 const STORAGE_KEY_ACTIVE = 'jarvis_spatial_active_ws_v1';
-/** Bumped to v2 so old loose pinchEnterRatio/pinchExitRatio (0.42/0.58) values are discarded. */
-const STORAGE_KEY_CALIBRATION = 'jarvis_spatial_calibration_v2';
+/** Bumped to v3 after rolling back strict 2.0 cm metric pinch gate to working 0.42/0.58 ratio pinch. */
+const STORAGE_KEY_CALIBRATION = 'jarvis_spatial_calibration_v3';
 
 let idCounter = 1;
 export function genId(prefix: string): string {
@@ -154,20 +154,17 @@ function loadWorkspaces(): { workspaces: SceneWorkspace[]; activeId: string } {
 
 function loadCalibration(): CalibrationSettings {
   try {
-    // Explicitly discard legacy v1 loose thresholds on first load of v2.
-    if (localStorage.getItem('jarvis_spatial_calibration_v1')) {
-      localStorage.removeItem('jarvis_spatial_calibration_v1');
-    }
+    // Discard v1 and overly strict v2 (2.0 cm metric gate) cached settings.
+    localStorage.removeItem('jarvis_spatial_calibration_v1');
+    localStorage.removeItem('jarvis_spatial_calibration_v2');
     const raw = localStorage.getItem(STORAGE_KEY_CALIBRATION);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<CalibrationSettings>;
       return {
         ...DEFAULT_CALIBRATION,
         ...parsed,
-        pinchEnterM: Math.min(0.032, Math.max(0.008, parsed.pinchEnterM ?? DEFAULT_CALIBRATION.pinchEnterM)),
-        pinchExitM: Math.min(0.048, Math.max(0.014, parsed.pinchExitM ?? DEFAULT_CALIBRATION.pinchExitM)),
-        pinchScreenRatioEnter: Math.min(0.45, Math.max(0.15, parsed.pinchScreenRatioEnter ?? DEFAULT_CALIBRATION.pinchScreenRatioEnter)),
-        pinchScreenRatioExit: Math.min(0.60, Math.max(0.22, parsed.pinchScreenRatioExit ?? DEFAULT_CALIBRATION.pinchScreenRatioExit)),
+        pinchEnterRatio: Math.min(0.75, Math.max(0.18, parsed.pinchEnterRatio ?? DEFAULT_CALIBRATION.pinchEnterRatio)),
+        pinchExitRatio: Math.min(0.90, Math.max(0.28, parsed.pinchExitRatio ?? DEFAULT_CALIBRATION.pinchExitRatio)),
       };
     }
   } catch {

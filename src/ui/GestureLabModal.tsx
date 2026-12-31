@@ -159,38 +159,44 @@ export function GestureLabModal({ snapshotRef }: GestureLabModalProps) {
             <div className="lab-stack">
               <div className="lab-grid-2">
                 <div className="lab-card">
-                  <h3>Metric 3D thresholds (v2 storage)</h3>
+                  <h3>Pinch threshold (restored ratio mode, v3)</h3>
                   <p className="hint-text">
-                    Pinch requires BOTH true 3D <code>worldLandmarks</code> distance AND aspect-corrected 2D/palm-width ratio to pass for 3 consecutive frames (release after 2 failing frames).
+                    Strict 2.0 cm <code>worldLandmarks</code> gating was rolled back after real webcam testing blocked touches. Pinch now uses responsive palm-scale ratio (default <code>0.42</code> enter / <code>0.58</code> exit), while 3D cm distance remains visible for diagnostics.
                   </p>
                   <label className="slider-row">
-                    <span>Enter distance (cm)</span>
-                    <span className="mono">{(calibration.pinchEnterM * 100).toFixed(2)} cm</span>
+                    <span>Pinch enter ratio</span>
+                    <span className="mono">{calibration.pinchEnterRatio.toFixed(2)}</span>
                   </label>
                   <input
                     type="range"
-                    min="0.010"
-                    max="0.028"
-                    step="0.001"
-                    value={calibration.pinchEnterM}
+                    min="0.22"
+                    max="0.70"
+                    step="0.02"
+                    value={calibration.pinchEnterRatio}
                     onChange={(e) => {
                       const v = Number(e.target.value);
-                      updateCalibration({ pinchEnterM: v, pinchExitM: Math.max(v + 0.008, calibration.pinchExitM) });
+                      updateCalibration({
+                        pinchEnterRatio: v,
+                        pinchExitRatio: Math.min(0.85, v + 0.14),
+                        pinchScreenRatioEnter: v,
+                        pinchScreenRatioExit: Math.min(0.85, v + 0.14),
+                      });
                     }}
                   />
                   <label className="slider-row">
-                    <span>Release distance (cm)</span>
-                    <span className="mono">{(calibration.pinchExitM * 100).toFixed(2)} cm</span>
+                    <span>Pinch release ratio</span>
+                    <span className="mono">{calibration.pinchExitRatio.toFixed(2)}</span>
                   </label>
                   <input
                     type="range"
-                    min="0.018"
-                    max="0.040"
-                    step="0.001"
-                    value={calibration.pinchExitM}
+                    min="0.30"
+                    max="0.85"
+                    step="0.02"
+                    value={calibration.pinchExitRatio}
                     onChange={(e) => {
                       const v = Number(e.target.value);
-                      updateCalibration({ pinchExitM: Math.max(calibration.pinchEnterM + 0.006, v) });
+                      const clamped = Math.max(calibration.pinchEnterRatio + 0.08, v);
+                      updateCalibration({ pinchExitRatio: clamped, pinchScreenRatioExit: clamped });
                     }}
                   />
                   <label className="check-row" style={{ marginTop: 8 }}>
@@ -203,7 +209,7 @@ export function GestureLabModal({ snapshotRef }: GestureLabModalProps) {
                   </label>
                   <div style={{ marginTop: 8, display: 'flex', gap: 6 }}>
                     <button type="button" className="cad-btn cad-btn--sm" onClick={resetCalibration}>
-                      Reset to v2 defaults (2.0 / 3.0 cm)
+                      Reset defaults (0.42 / 0.58)
                     </button>
                   </div>
                 </div>

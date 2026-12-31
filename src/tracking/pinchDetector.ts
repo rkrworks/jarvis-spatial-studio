@@ -32,14 +32,14 @@ export interface PinchThresholds {
 }
 
 export const DEFAULT_PINCH_THRESHOLDS: PinchThresholds = {
-  enterM: 0.020,
-  exitM: 0.030,
-  screenRatioEnter: 0.34,
-  screenRatioExit: 0.46,
-  enterFrames: 3,
-  exitFrames: 2,
-  minConfidence: 0.55,
-  edgeMargin: 0.02,
+  enterM: 0.032,
+  exitM: 0.044,
+  screenRatioEnter: 0.42,
+  screenRatioExit: 0.58,
+  enterFrames: 1,
+  exitFrames: 1,
+  minConfidence: 0.5,
+  edgeMargin: 0.01,
 };
 
 export interface PinchPairDebug {
@@ -254,20 +254,6 @@ export class PinchDetector {
     const th = this.getEffectiveThresholds(frame.handedness);
     const handState = this.states[frame.handedness];
     const hasWorld = frame.worldLandmarks.length >= 21;
-    const outOfFrame = isHandOutOfFrame(frame.landmarks, th.edgeMargin);
-    const palmWidth = computePalmWidthAspect(frame.landmarks, frame.aspect);
-
-    const startBlockedReason: string | null = frame.occluded
-      ? 'Hand occluded'
-      : frame.score < th.minConfidence
-        ? `Low confidence (${(frame.score * 100).toFixed(0)}%)`
-        : outOfFrame
-          ? 'Hand partly out of frame'
-          : !hasWorld
-            ? 'Missing 3D world landmarks'
-            : frame.isFist
-              ? 'Fist pose'
-              : null;
 
     const out = {} as PinchStateMap;
 
@@ -281,56 +267,35 @@ export class PinchDetector {
       const worldDistM = st.filter.filter(rawWorldDistM * 100, frame.timestampMs) / 100;
       st.lastWorldDistM = worldDistM;
 
-      const screenDist =
+      // Restored working normalized ratio (commit 4fca90a): dist(thumb, tip) / palmLength.
+      const palmLen =
+        frame.landmarks.length >= 10
+          ? Math.max(0.03, Math.hypot(frame.landmarks[9].x - frame.landmarks[0].x, frame.landmarks[9].y - frame.landmarks[0].y))
+          : 0.1;
+      const rawRatioDist =
         frame.landmarks.length >= 21
-          ? dist2DAspect(frame.landmarks[4], frame.landmarks[tipIdx], frame.aspect)
+          ? Math.hypot(
+              frame.landmarks[4].x - frame.landmarks[tipIdx].x,
+              frame.landmarks[4].y - frame.landmarks[tipIdx].y,
+              (frame.landmarks[4].z - frame.landmarks[tipIdx].z) * 0.5,
+            )
           : 1;
-      const screenPalmRatio = screenDist / palmWidth;
+      const screenPalmRatio = rawRatioDist / palmLen;
 
-      const worldLimit = st.pinching ? th.exitM : th.enterM;
-      const screenLimit = st.pinching ? th.screenRatioExit : th.screenRatioEnter;
+      // Use responsive ratio hysteresis directly (0.42 enter / 0.58 exit); keep 3D worldDistCm as diagnostic readout.
+      const ratioLimit = st.pinching ? th.screenRatioExit : th.screenRatioEnter;
+      const worldPass = worldDistM < (st.pinching ? th.exitM : th.enterM);
+      const screenPass = screenPalmRatio < ratioLimit;
+      const blockedReason = frame.occluded ? 'Hand occluded' : null;
 
-      const worldPass = worldDistM < worldLimit;
-      const screenPass = screenPalmRatio < screenLimit;
-      const bothPass = worldPass && screenPass;
-
-      let blockedReason: string | null = null;
-
-      if (!st.pinching) {
-        if (startBlockedReason) {
-          blockedReason = startBlockedReason;
-          st.enterStreak = 0;
-          st.exitStreak = 0;
-        } else if (bothPass) {
-          st.enterStreak += 1;
-          st.exitStreak = 0;
-          if (st.enterStreak >= th.enterFrames) {
-            st.pinching = true;
-            st.enterStreak = 0;
-          }
-        } else {
-          st.enterStreak = 0;
-        }
+      if (frame.occluded) {
+        st.pinching = false;
+        st.enterStreak = 0;
+        st.exitStreak = 0;
       } else {
-        // Active pinch: release immediately if occluded/low-conf/lost-world for 2 frames or either check fails for 2 frames
-        const hardFail = frame.occluded || frame.score < th.minConfidence * 0.8 || !hasWorld || outOfFrame;
-        if (hardFail) {
-          blockedReason = frame.occluded
-            ? 'Hand occluded'
-            : outOfFrame
-              ? 'Hand partly out of frame'
-              : 'Low confidence';
-        }
-        if (!bothPass || hardFail) {
-          st.exitStreak += 1;
-          st.enterStreak = 0;
-          if (st.exitStreak >= th.exitFrames) {
-            st.pinching = false;
-            st.exitStreak = 0;
-          }
-        } else {
-          st.exitStreak = 0;
-        }
+        st.pinching = screenPass;
+        st.enterStreak = screenPass ? th.enterFrames : 0;
+        st.exitStreak = screenPass ? 0 : th.exitFrames;
       }
 
       out[finger] = {

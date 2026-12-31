@@ -18,20 +18,20 @@ import type {
 } from '../types/spatial';
 import { CATALOG_BY_ID, GESTURE_LABELS } from './gestureCatalog';
 import { extractPoseFeatures, smoothstep, type HandPoseFeatures } from './poseFeatures';
-import { DEFAULT_PINCH_THRESHOLDS, dist2DAspect, PinchDetector, type PinchStateMap } from '../tracking/pinchDetector';
+import { dist2DAspect, PinchDetector, type PinchStateMap } from '../tracking/pinchDetector';
 
 export { GESTURE_CATALOG, GESTURE_LABELS, CATALOG_BY_ID } from './gestureCatalog';
 
 export const DEFAULT_CALIBRATION: CalibrationSettings = {
-  // Primary metric 3D thresholds (worldLandmarks in metres)
-  pinchEnterM: DEFAULT_PINCH_THRESHOLDS.enterM, // 0.020 m (2.0 cm)
-  pinchExitM: DEFAULT_PINCH_THRESHOLDS.exitM,   // 0.030 m (3.0 cm)
-  pinchScreenRatioEnter: DEFAULT_PINCH_THRESHOLDS.screenRatioEnter, // 0.34 of palm width
-  pinchScreenRatioExit: DEFAULT_PINCH_THRESHOLDS.screenRatioExit,   // 0.46 of palm width
+  // Diagnostic metric readout fields (not blocking pinch after real webcam feedback)
+  pinchEnterM: 0.032,
+  pinchExitM: 0.044,
+  pinchScreenRatioEnter: 0.42,
+  pinchScreenRatioExit: 0.58,
   perHandPinch: {},
-  // Legacy ratio fields kept strictly clamped for compatibility
-  pinchEnterRatio: 0.34,
-  pinchExitRatio: 0.46,
+  // Restored working ratio thresholds (commit 4fca90a)
+  pinchEnterRatio: 0.42,
+  pinchExitRatio: 0.58,
   curlThreshold: 0.48,
   extendThreshold: 0.58,
   smoothingMinCutoff: 1.8,
@@ -65,15 +65,13 @@ const angleBetween2 = (a: { x: number; y: number }, b: { x: number; y: number })
 
 const lShapeScore = (f: HandPoseFeatures) => smoothstep(deg(28), deg(50), angleBetween2(f.thumbDir, f.pointDir));
 
-const pinchScore = (f: HandPoseFeatures, p: PinchStateMap | null, idx: 0 | 1 | 2 | 3): number => {
+const pinchScore = (_f: HandPoseFeatures, p: PinchStateMap | null, idx: 0 | 1 | 2 | 3): number => {
   const key = (['index', 'middle', 'ring', 'little'] as const)[idx];
   if (p) {
     if (p[key].pinching) return 1;
-    // Soft falloff strictly below 3 cm so non-touching gaps never win!
-    return p[key].screenPass && !p[key].blockedReason ? 1 - smoothstep(0.019, 0.029, p[key].worldDistM) : 0;
+    return 1 - smoothstep(0.36, 0.56, p[key].screenPalmRatio);
   }
-  // Fallback when no PinchStateMap attached (e.g. direct single-frame unit call)
-  return 1 - smoothstep(0.019, 0.029, f.tipGapM[idx]);
+  return 0;
 };
 
 export const POSE_DEFS: readonly PoseDef[] = [
@@ -147,23 +145,14 @@ export function classifyHandPose(
 ): { pose: GestureName; pinching: boolean; scores: Record<string, number> } {
   const aspect = hand.aspect ?? 16 / 9;
   const feat = extractPoseFeatures(hand.landmarks, hand.worldLandmarks, hand.handedness, aspect);
-  // If TrackedHand carries precomputed metric PinchStateMap, honour it strictly.
-  let pinching = false;
-  if (hand.pinches) {
-    pinching = hand.pinches.index.pinching;
-  } else if (hand.worldLandmarks.length >= 21 && hand.pinchWorldDistM !== undefined) {
-    const wLimit = currentlyPinching ? cal.pinchExitM : cal.pinchEnterM;
-    const sLimit = currentlyPinching ? cal.pinchScreenRatioExit : cal.pinchScreenRatioEnter;
-    const blocked = hand.occluded || hand.score < 0.55 || Boolean(hand.outOfFrame) || feat.isFist;
-    pinching = !blocked && hand.pinchWorldDistM < wLimit && hand.pinchRatio < sLimit;
-  } else {
-    // Pure unit-test synthetic hand with only fingerExtensions/pinchRatio (no metric worldLandmarks)
-    const sLimit = currentlyPinching ? cal.pinchScreenRatioExit : cal.pinchScreenRatioEnter;
-    pinching = !hand.occluded && hand.score >= 0.55 && !feat.isFist && hand.pinchRatio < sLimit;
-  }
+  // Restored responsive ratio hysteresis (commit 4fca90a): Priority 1 pinch!
+  const pinchThreshold = currentlyPinching ? cal.pinchExitRatio : cal.pinchEnterRatio;
+  const pinching = !hand.occluded && hand.pinchRatio < pinchThreshold;
 
-  // Synthesize minimal pinch map if missing so scoring stays consistent
   const scores = scoreAllPoses(feat, hand.pinches ?? null);
+  if (pinching) {
+    return { pose: 'pinch', pinching: true, scores };
+  }
   let best: GestureName = 'none';
   let bestScore = 0;
   for (const def of POSE_DEFS) {
@@ -173,11 +162,8 @@ export function classifyHandPose(
       best = def.id;
     }
   }
-  if (pinching && best !== 'ok_sign') {
-    return { pose: 'pinch', pinching: true, scores };
-  }
   if (bestScore >= cal.poseEnterScore) {
-    return { pose: best, pinching: best === 'pinch' || best === 'ok_sign', scores };
+    return { pose: best, pinching: false, scores };
   }
   return { pose: 'none', pinching: false, scores };
 }
@@ -289,8 +275,8 @@ export class GestureEngine {
     this.internalPinch.setThresholds({
       enterM: this.calibration.pinchEnterM,
       exitM: this.calibration.pinchExitM,
-      screenRatioEnter: this.calibration.pinchScreenRatioEnter,
-      screenRatioExit: this.calibration.pinchScreenRatioExit,
+      screenRatioEnter: this.calibration.pinchEnterRatio,
+      screenRatioExit: this.calibration.pinchExitRatio,
     });
     this.internalPinch.setHandOverride('Left', this.calibration.perHandPinch?.Left);
     this.internalPinch.setHandOverride('Right', this.calibration.perHandPinch?.Right);
@@ -365,7 +351,9 @@ export class GestureEngine {
           timestampMs,
         });
 
-      const pinchingNow = pinches.index.pinching;
+      // Priority 1: Immediate responsive ratio pinch (commit 4fca90a)
+      const ratioLimit = st.pinching ? cal.pinchExitRatio : cal.pinchEnterRatio;
+      const pinchingNow = !hand.occluded && (pinches.index.pinching || hand.pinchRatio < ratioLimit);
       const justStartedPinch = pinchingNow && !st.wasPinching;
       st.wasPinching = pinchingNow;
       st.pinching = pinchingNow;
@@ -415,7 +403,9 @@ export class GestureEngine {
       if (curPose !== 'none' && curScore < cal.poseExitScore) {
         targetPose = 'none';
       }
-      if (
+      if (pinchingNow && !this.isDisabled('pinch')) {
+        targetPose = 'pinch';
+      } else if (
         bestPose !== 'none' &&
         bestScore >= cal.poseEnterScore &&
         bestPose !== curPose &&
