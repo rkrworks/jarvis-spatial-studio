@@ -1,69 +1,53 @@
 import { describe, expect, it } from 'vitest';
 import { classifyHandPose, DEFAULT_CALIBRATION, GestureEngine } from '../gestures/gestureEngine';
-import type { Handedness, Landmark3D, TrackedHand } from '../types/spatial';
+import { deriveTrackedHand } from '../tracking/handTracker';
+import { buildMetricHand } from '../gestures/syntheticClips';
+import type { Handedness } from '../types/spatial';
 
-function makeHand(
+function makeMetricTrackedHand(
   handedness: Handedness,
-  overrides: Partial<TrackedHand> = {},
-): TrackedHand {
-  const lm: Landmark3D[] = Array.from({ length: 21 }, (_, i) => ({
-    x: 0.5 + (i % 5) * 0.01,
-    y: 0.5 - Math.floor(i / 5) * 0.04,
-    z: 0,
-  }));
-  return {
+  curl: [number, number, number, number, number],
+  opts: { pinchGapM?: number; cx?: number; cy?: number; t?: number } = {},
+) {
+  const { landmarks, worldLandmarks } = buildMetricHand(
+    { curl, pinchGapM: opts.pinchGapM },
     handedness,
-    score: 0.96,
-    landmarks: lm,
-    worldLandmarks: lm,
-    palmCenter: { x: 0.5, y: 0.5, z: 0 },
-    indexTip: { x: 0.52, y: 0.35, z: 0 },
-    thumbTip: { x: 0.45, y: 0.42, z: 0 },
-    pinchRatio: 1.0,
-    pinchPoint: { x: 0.5, y: 0.4, z: 0 },
-    fingerExtensions: [1, 1, 1, 1, 1],
-    rollAngle: 0,
-    palmScale: 0.14,
-    lastSeenMs: 0,
-    occluded: false,
-    ...overrides,
-  };
+    { cx: opts.cx ?? 0.5, cy: opts.cy ?? 0.55 },
+  );
+  return deriveTrackedHand(handedness, 0.96, landmarks, worldLandmarks, opts.t ?? 0, false, 16 / 9);
 }
 
 describe('Gesture pose classifier & hysteresis', () => {
   it('classifies open palm, fist, point, two-finger, and three-finger poses', () => {
-    expect(classifyHandPose(makeHand('Right', { fingerExtensions: [1, 1, 1, 1, 1] }), false, DEFAULT_CALIBRATION).pose).toBe('open_palm');
-    expect(classifyHandPose(makeHand('Right', { fingerExtensions: [0.1, 0.1, 0.1, 0.1, 0.1] }), false, DEFAULT_CALIBRATION).pose).toBe('fist');
-    expect(classifyHandPose(makeHand('Right', { fingerExtensions: [0.2, 0.95, 0.1, 0.1, 0.1] }), false, DEFAULT_CALIBRATION).pose).toBe('point');
-    expect(classifyHandPose(makeHand('Right', { fingerExtensions: [0.2, 0.95, 0.95, 0.1, 0.1] }), false, DEFAULT_CALIBRATION).pose).toBe('two_finger');
-    expect(classifyHandPose(makeHand('Right', { fingerExtensions: [0.2, 0.95, 0.95, 0.95, 0.1] }), false, DEFAULT_CALIBRATION).pose).toBe('three_finger');
+    expect(classifyHandPose(makeMetricTrackedHand('Right', [0, 0, 0, 0, 0]), false, DEFAULT_CALIBRATION).pose).toBe('open_palm');
+    expect(classifyHandPose(makeMetricTrackedHand('Right', [1, 1, 1, 1, 1]), false, DEFAULT_CALIBRATION).pose).toBe('fist');
+    expect(classifyHandPose(makeMetricTrackedHand('Right', [0.95, 0, 1, 1, 1]), false, DEFAULT_CALIBRATION).pose).toBe('point');
+    expect(classifyHandPose(makeMetricTrackedHand('Right', [0.95, 0, 0, 1, 1]), false, DEFAULT_CALIBRATION).pose).toBe('two_finger');
+    expect(classifyHandPose(makeMetricTrackedHand('Right', [0.95, 0, 0, 0, 1]), false, DEFAULT_CALIBRATION).pose).toBe('three_finger');
   });
 
-  it('applies pinch hysteresis to prevent chatter between enter and exit thresholds', () => {
-    const midRatio = (DEFAULT_CALIBRATION.pinchEnterRatio + DEFAULT_CALIBRATION.pinchExitRatio) / 2;
-    const entering = classifyHandPose(makeHand('Right', { pinchRatio: midRatio }), false, DEFAULT_CALIBRATION);
-    expect(entering.pinching).toBe(false);
+  it('applies metric pinch hysteresis between 2.0 cm enter and 3.0 cm exit', () => {
+    const midHand = makeMetricTrackedHand('Right', [0.25, 0.45, 0.8, 0.85, 0.9], { pinchGapM: 0.025 });
+    expect(classifyHandPose(midHand, false, DEFAULT_CALIBRATION).pinching).toBe(false);
+    expect(classifyHandPose(midHand, true, DEFAULT_CALIBRATION).pinching).toBe(true);
 
-    const holding = classifyHandPose(makeHand('Right', { pinchRatio: midRatio }), true, DEFAULT_CALIBRATION);
-    expect(holding.pinching).toBe(true);
-
-    const exiting = classifyHandPose(makeHand('Right', { pinchRatio: DEFAULT_CALIBRATION.pinchExitRatio + 0.05 }), true, DEFAULT_CALIBRATION);
-    expect(exiting.pinching).toBe(false);
+    const exitHand = makeMetricTrackedHand('Right', [0.25, 0.45, 0.8, 0.85, 0.9], { pinchGapM: 0.036 });
+    expect(classifyHandPose(exitHand, true, DEFAULT_CALIBRATION).pinching).toBe(false);
   });
 });
 
 describe('GestureEngine FSM', () => {
-  it('enforces deliberate dwell for three-finger undo pose', () => {
+  it('enforces deliberate hold time for three-finger pose', () => {
     const eng = new GestureEngine(DEFAULT_CALIBRATION);
-    const three = makeHand('Right', { fingerExtensions: [0.2, 0.95, 0.95, 0.95, 0.1] });
+    const three = makeMetricTrackedHand('Right', [0.95, 0, 0, 0, 1]);
 
     const s1 = eng.update([three], 0);
     expect(s1.handStates.Right?.activeGesture).toBe('none');
 
-    const s2 = eng.update([three], 250);
+    const s2 = eng.update([three], 60);
     expect(s2.handStates.Right?.activeGesture).toBe('none');
 
-    const s3 = eng.update([three], 600);
+    const s3 = eng.update([three], 180);
     expect(s3.handStates.Right?.activeGesture).toBe('three_finger');
     expect(s3.lastEvent?.gesture).toBe('three_finger');
     expect(s3.lastEvent?.accepted).toBe(true);
@@ -71,21 +55,23 @@ describe('GestureEngine FSM', () => {
 
   it('detects swipe_right velocity burst on open palm', () => {
     const eng = new GestureEngine(DEFAULT_CALIBRATION);
-    eng.update([makeHand('Right', { palmCenter: { x: 0.25, y: 0.5, z: 0 } })], 0);
-    eng.update([makeHand('Right', { palmCenter: { x: 0.42, y: 0.5, z: 0 } })], 60);
-    const res = eng.update([makeHand('Right', { palmCenter: { x: 0.65, y: 0.5, z: 0 } })], 120);
+    eng.update([makeMetricTrackedHand('Right', [0, 0, 0, 0, 0], { cx: 0.25, t: 0 })], 0);
+    eng.update([makeMetricTrackedHand('Right', [0, 0, 0, 0, 0], { cx: 0.42, t: 60 })], 60);
+    const res = eng.update([makeMetricTrackedHand('Right', [0, 0, 0, 0, 0], { cx: 0.65, t: 120 })], 120);
     expect(res.lastEvent?.gesture).toBe('swipe_right');
   });
 
-  it('tracks two-hand spread/close scale deltas when both hands are pinched', () => {
+  it('tracks two-hand spread/close scale deltas when both hands are pinched (3-frame debounce)', () => {
     const eng = new GestureEngine(DEFAULT_CALIBRATION);
-    const l1 = makeHand('Left', { pinchRatio: 0.2, pinchPoint: { x: 0.4, y: 0.5, z: 0 } });
-    const r1 = makeHand('Right', { pinchRatio: 0.2, pinchPoint: { x: 0.6, y: 0.5, z: 0 } });
-    eng.update([l1, r1], 0);
-
-    const l2 = makeHand('Left', { pinchRatio: 0.2, pinchPoint: { x: 0.3, y: 0.5, z: 0 } });
-    const r2 = makeHand('Right', { pinchRatio: 0.2, pinchPoint: { x: 0.7, y: 0.5, z: 0 } });
-    const snap = eng.update([l2, r2], 50);
+    let snap;
+    for (let i = 0; i < 4; i++) {
+      const l = makeMetricTrackedHand('Left', [0.25, 0.45, 0.8, 0.85, 0.9], { pinchGapM: 0.011, cx: 0.4, t: i * 33 });
+      const r = makeMetricTrackedHand('Right', [0.25, 0.45, 0.8, 0.85, 0.9], { pinchGapM: 0.011, cx: 0.6, t: i * 33 });
+      snap = eng.update([l, r], i * 33);
+    }
+    const l2 = makeMetricTrackedHand('Left', [0.25, 0.45, 0.8, 0.85, 0.9], { pinchGapM: 0.011, cx: 0.3, t: 165 });
+    const r2 = makeMetricTrackedHand('Right', [0.25, 0.45, 0.8, 0.85, 0.9], { pinchGapM: 0.011, cx: 0.7, t: 165 });
+    snap = eng.update([l2, r2], 165);
 
     expect(snap.twoHand?.active).toBe(true);
     expect(snap.twoHand?.deltaDistance).toBeGreaterThan(0.15);

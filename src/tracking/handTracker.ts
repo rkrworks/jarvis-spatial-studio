@@ -1,7 +1,15 @@
 import { FilesetResolver, HandLandmarker, type NormalizedLandmark } from '@mediapipe/tasks-vision';
-import type { Handedness, Landmark3D, TrackedHand, TrackingStatus } from '../types/spatial';
+import type { CalibrationSettings, Handedness, Landmark3D, TrackedHand, TrackingStatus } from '../types/spatial';
 import { clamp } from '../geometry/math';
 import { HandLandmarkSmoother } from './oneEuroFilter';
+import {
+  computePalmWidthAspect,
+  dist2DAspect,
+  dist3D,
+  isHandOutOfFrame,
+  PinchDetector,
+  type PinchStateMap,
+} from './pinchDetector';
 
 /** MediaPipe 21-landmark hand bone connections for glowing skeleton rendering. */
 export const HAND_CONNECTIONS: ReadonlyArray<[number, number]> = [
@@ -22,24 +30,33 @@ const CDN_MODEL_PATH =
 
 const OCCLUSION_HOLD_MS = 220;
 
-export function computeFingerExtensions(lm: ReadonlyArray<Landmark3D>): [number, number, number, number, number] {
+export function computeFingerExtensions(
+  lm: ReadonlyArray<Landmark3D>,
+  worldLm?: ReadonlyArray<Landmark3D>,
+  aspect = 16 / 9,
+): [number, number, number, number, number] {
   if (lm.length < 21) return [0, 0, 0, 0, 0];
-  const wrist = lm[0];
-  const dist = (a: Landmark3D, b: Landmark3D) => Math.hypot(a.x - b.x, a.y - b.y, (a.z - b.z) * 0.65);
+  const hasWorld = Boolean(worldLm && worldLm.length >= 21);
+  // Full 3D distance (never halve Z!). Prefer metric worldLandmarks when available.
+  const pts = hasWorld ? worldLm! : lm;
+  const wrist = pts[0];
+  const dist = (a: Landmark3D, b: Landmark3D) =>
+    hasWorld
+      ? dist3D(a, b)
+      : Math.hypot((a.x - b.x) * aspect, a.y - b.y, (a.z - b.z) * aspect);
 
-  const palmSize = Math.max(0.04, dist(wrist, lm[9]));
+  const palmSize = Math.max(0.03, dist(wrist, pts[9]));
 
-  // Thumb: compare distance from thumb tip to pinky MCP (17) vs thumb IP (3) to pinky MCP
-  const thumbTipPinky = dist(lm[4], lm[17]);
-  const thumbMcpPinky = dist(lm[2], lm[17]);
+  const thumbTipPinky = dist(pts[4], pts[17]);
+  const thumbMcpPinky = dist(pts[2], pts[17]);
   const thumbExt = clamp((thumbTipPinky - thumbMcpPinky) / (palmSize * 0.62), 0, 1);
 
   const fingerExt = (mcp: number, pip: number, tip: number): number => {
-    const tipToWrist = dist(lm[tip], wrist);
-    const pipToWrist = dist(lm[pip], wrist);
-    const mcpToWrist = dist(lm[mcp], wrist);
-    const ratio = (tipToWrist - pipToWrist) / Math.max(0.02, palmSize * 0.45);
-    const span = (tipToWrist - mcpToWrist) / Math.max(0.03, palmSize * 0.68);
+    const tipToWrist = dist(pts[tip], wrist);
+    const pipToWrist = dist(pts[pip], wrist);
+    const mcpToWrist = dist(pts[mcp], wrist);
+    const ratio = (tipToWrist - pipToWrist) / Math.max(0.015, palmSize * 0.45);
+    const span = (tipToWrist - mcpToWrist) / Math.max(0.02, palmSize * 0.68);
     return clamp(ratio * 0.6 + span * 0.5, 0, 1);
   };
 
@@ -59,6 +76,8 @@ export function deriveTrackedHand(
   worldLandmarks: Landmark3D[],
   timestampMs: number,
   occluded = false,
+  aspect = 16 / 9,
+  pinches?: PinchStateMap,
 ): TrackedHand {
   const wrist = landmarks[0];
   const indexMcp = landmarks[5];
@@ -72,17 +91,29 @@ export function deriveTrackedHand(
     z: (wrist.z + indexMcp.z + middleMcp.z + ringMcp.z + pinkyMcp.z) / 5,
   };
 
-  const palmScale = Math.max(0.03, Math.hypot(middleMcp.x - wrist.x, middleMcp.y - wrist.y));
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
+  const palmScale = Math.max(0.03, dist2DAspect(middleMcp, wrist, safeAspect));
+  const palmWidth = computePalmWidthAspect(landmarks, safeAspect);
   const thumbTip = landmarks[4];
   const indexTip = landmarks[8];
-  const pinchDist = Math.hypot(thumbTip.x - indexTip.x, thumbTip.y - indexTip.y, (thumbTip.z - indexTip.z) * 0.5);
-  const pinchRatio = pinchDist / palmScale;
+  const pinchWorldDistM =
+    pinches?.index.worldDistM ??
+    (worldLandmarks.length >= 21 ? dist3D(worldLandmarks[4], worldLandmarks[8]) : undefined);
+  // Secondary isotropic screen ratio divided by palm width (never halves Z!).
+  const pinchRatio = dist2DAspect(thumbTip, indexTip, safeAspect) / palmWidth;
   const pinchPoint: Landmark3D = {
     x: (thumbTip.x + indexTip.x) * 0.5,
     y: (thumbTip.y + indexTip.y) * 0.5,
     z: (thumbTip.z + indexTip.z) * 0.5,
   };
-  const rollAngle = Math.atan2(middleMcp.y - wrist.y, middleMcp.x - wrist.x);
+  const rollAngle = Math.atan2(middleMcp.y - wrist.y, (middleMcp.x - wrist.x) * safeAspect);
+  const fingerExtensions = computeFingerExtensions(landmarks, worldLandmarks, safeAspect);
+  const isFist =
+    fingerExtensions[1] <= 0.38 &&
+    fingerExtensions[2] <= 0.38 &&
+    fingerExtensions[3] <= 0.38 &&
+    fingerExtensions[4] <= 0.38;
+  const outOfFrame = isHandOutOfFrame(landmarks, 0.02);
 
   return {
     handedness,
@@ -93,8 +124,13 @@ export function deriveTrackedHand(
     indexTip,
     thumbTip,
     pinchRatio,
+    pinchWorldDistM,
+    aspect: safeAspect,
+    outOfFrame,
+    isFist,
+    pinches,
     pinchPoint,
-    fingerExtensions: computeFingerExtensions(landmarks),
+    fingerExtensions,
     rollAngle,
     palmScale,
     lastSeenMs: timestampMs,
@@ -109,6 +145,7 @@ export class HandTracker {
     Left: new HandLandmarkSmoother(1.6, 0.1),
     Right: new HandLandmarkSmoother(1.6, 0.1),
   };
+  private pinchDetector = new PinchDetector();
   private lastHands: Partial<Record<Handedness, TrackedHand>> = {};
   private lastVideoTime = -1;
   private onStatus?: (status: TrackingStatus, message?: string) => void;
@@ -116,6 +153,19 @@ export class HandTracker {
 
   constructor(onStatus?: (status: TrackingStatus, message?: string) => void) {
     this.onStatus = onStatus;
+  }
+
+  setCalibration(cal: CalibrationSettings): void {
+    this.smoothers.Left.setParams(cal.smoothingMinCutoff, cal.smoothingBeta);
+    this.smoothers.Right.setParams(cal.smoothingMinCutoff, cal.smoothingBeta);
+    this.pinchDetector.setThresholds({
+      enterM: cal.pinchEnterM,
+      exitM: cal.pinchExitM,
+      screenRatioEnter: cal.pinchScreenRatioEnter,
+      screenRatioExit: cal.pinchScreenRatioExit,
+    });
+    this.pinchDetector.setHandOverride('Left', cal.perHandPinch?.Left);
+    this.pinchDetector.setHandOverride('Right', cal.perHandPinch?.Right);
   }
 
   setSmoothing(minCutoff: number, beta: number): void {
@@ -187,11 +237,12 @@ export class HandTracker {
 
     const seen = new Set<Handedness>();
     const detected: TrackedHand[] = [];
+    const aspect = video.videoHeight > 0 ? video.videoWidth / video.videoHeight : 16 / 9;
 
     const count = res.landmarks?.length ?? 0;
     for (let i = 0; i < count; i++) {
       const rawLm: NormalizedLandmark[] = res.landmarks[i];
-      const rawWorld: NormalizedLandmark[] = res.worldLandmarks?.[i] ?? rawLm;
+      const rawWorld: NormalizedLandmark[] = res.worldLandmarks?.[i] ?? [];
       const cat = res.handednesses?.[i]?.[0];
       // MediaPipe reports handedness from the unmirrored camera frame perspective.
       // When mirrored for intuitive webcam viewing, swap Left/Right labels so the user's real left hand reads "Left".
@@ -216,20 +267,44 @@ export class HandTracker {
         y: p.y,
         z: p.z,
       }));
-      const hand = deriveTrackedHand(label, cat?.score ?? 0.85, smoothedLm, worldLm, timestampMs, false);
+      const ext = computeFingerExtensions(smoothedLm, worldLm, aspect);
+      const isFist = ext[1] <= 0.38 && ext[2] <= 0.38 && ext[3] <= 0.38 && ext[4] <= 0.38;
+      const score = cat?.score ?? 0.85;
+      const pinches = this.pinchDetector.update({
+        handedness: label,
+        score,
+        landmarks: smoothedLm,
+        worldLandmarks: worldLm,
+        aspect,
+        occluded: false,
+        isFist,
+        timestampMs,
+      });
+      const hand = deriveTrackedHand(label, score, smoothedLm, worldLm, timestampMs, false, aspect, pinches);
       this.lastHands[label] = hand;
       detected.push(hand);
     }
 
-    // Handle brief occlusion gracefully
+    // Handle brief occlusion gracefully (never allow new pinches to start while occluded!)
     for (const side of ['Left', 'Right'] as const) {
       if (seen.has(side)) continue;
       const prev = this.lastHands[side];
       if (prev && timestampMs - prev.lastSeenMs <= OCCLUSION_HOLD_MS) {
-        detected.push({ ...prev, occluded: true });
+        const pinches = this.pinchDetector.update({
+          handedness: side,
+          score: 0,
+          landmarks: prev.landmarks,
+          worldLandmarks: prev.worldLandmarks,
+          aspect: prev.aspect ?? aspect,
+          occluded: true,
+          isFist: Boolean(prev.isFist),
+          timestampMs,
+        });
+        detected.push({ ...prev, occluded: true, pinches });
       } else if (prev) {
         delete this.lastHands[side];
         this.smoothers[side].reset();
+        this.pinchDetector.reset(side);
       }
     }
 
@@ -262,6 +337,7 @@ export class HandTracker {
     this.lastHands = {};
     this.smoothers.Left.reset();
     this.smoothers.Right.reset();
+    this.pinchDetector.reset();
     this.lastVideoTime = -1;
   }
 

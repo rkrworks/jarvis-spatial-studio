@@ -25,8 +25,18 @@ export interface TrackedHand {
   indexTip: Landmark3D;
   /** Thumb tip in normalized image coordinates. */
   thumbTip: Landmark3D;
-  /** Normalized pinch distance (thumbTip to indexTip / palmScale). */
+  /** Normalized pinch distance (thumbTip to indexTip / palmWidth, aspect-corrected). */
   pinchRatio: number;
+  /** True 3D thumb-to-index distance in metres (worldLandmarks, 1€ filtered). */
+  pinchWorldDistM?: number;
+  /** Video aspect ratio (width / height) used for isotropic screen checks. */
+  aspect?: number;
+  /** True if key landmarks fall near/outside camera frame edges. */
+  outOfFrame?: boolean;
+  /** True when hand pose is a closed fist (guard prevents accidental pinch starts). */
+  isFist?: boolean;
+  /** Full per-finger pinch diagnostics (index, middle, ring, little). */
+  pinches?: import('../tracking/pinchDetector').PinchStateMap;
   /** Pinch midpoint in normalized coordinates. */
   pinchPoint: Landmark3D;
   /** Extension state per finger [thumb, index, middle, ring, pinky], 0 curled -> 1 extended. */
@@ -41,27 +51,55 @@ export interface TrackedHand {
   occluded: boolean;
 }
 
+export type GestureContext = 'idle' | 'dragging' | 'sketching';
+
 export type GestureName =
   | 'none'
   | 'pinch'
+  | 'double_pinch'
+  | 'pinch_middle'
+  | 'pinch_ring'
+  | 'pinch_little'
   | 'open_palm'
   | 'fist'
+  | 'fist_twist'
   | 'point'
   | 'two_finger'
   | 'three_finger'
+  | 'four_finger'
+  | 'thumbs_up'
+  | 'thumbs_down'
+  | 'l_shape'
+  | 'ok_sign'
+  | 'pinky_up'
+  | 'rock_sign'
+  | 'call_sign'
   | 'swipe_left'
   | 'swipe_right'
   | 'swipe_up'
   | 'swipe_down'
+  | 'circle_draw'
+  | 'push_in'
+  | 'pull_out'
   | 'two_hand_scale'
-  | 'two_hand_transform';
+  | 'two_hand_rotate'
+  | 'two_hand_pan'
+  | 'two_hand_transform'
+  | 'both_palms_open'
+  | 'both_fists_apart'
+  | 'both_l_frame'
+  | 'palms_together'
+  | 'cross_index_delete';
 
 export interface GestureEvent {
   id: number;
   gesture: GestureName;
+  /** Resolved action string (respects user remapping). */
+  action?: string;
   hand: Handedness | 'Both';
   timestampMs: number;
   accepted: boolean;
+  pendingConfirm?: boolean;
   reason?: string;
 }
 
@@ -69,9 +107,17 @@ export interface HandGestureState {
   handedness: Handedness;
   rawGesture: GestureName;
   activeGesture: GestureName;
+  /** Top candidate gesture waiting for hold confirmation (for pre-commit progress ring). */
+  candidateGesture?: GestureName;
+  /** Resolved action label for pre-commit HUD badge. */
+  pendingActionLabel?: string;
   /** Progress toward dwell confirmation in [0, 1]. */
   dwellProgress: number;
   pinching: boolean;
+  /** Live per-pose confidence scores [0..1] from unified classifier. */
+  scores?: Record<string, number>;
+  /** Margin between winning pose and runner-up. */
+  winnerMargin?: number;
   acceptedFlashMs: number;
 }
 
@@ -85,15 +131,43 @@ export interface TwoHandRelation {
   active: boolean;
 }
 
+export interface PendingGestureConfirm {
+  gesture: GestureName;
+  action: string;
+  label: string;
+  expiresAtMs: number;
+}
+
 export interface GestureSnapshot {
   hands: TrackedHand[];
   handStates: Partial<Record<Handedness, HandGestureState>>;
   dominantGesture: GestureName;
+  context?: GestureContext;
   twoHand: TwoHandRelation | null;
   lastEvent: GestureEvent | null;
+  pendingConfirm?: PendingGestureConfirm | null;
+}
+
+export interface PerHandPinchCalibration {
+  enterM: number;
+  exitM: number;
+  touchingMedianM?: number;
+  oneCmMedianM?: number;
+  calibratedAt?: number;
 }
 
 export interface CalibrationSettings {
+  /** Primary metric 3D enter threshold (metres). Default 0.020 m (2.0 cm). */
+  pinchEnterM: number;
+  /** Primary metric 3D release threshold (metres). Default 0.030 m (3.0 cm). */
+  pinchExitM: number;
+  /** Secondary aspect-corrected screen distance / palm width enter threshold. */
+  pinchScreenRatioEnter: number;
+  /** Secondary aspect-corrected screen distance / palm width exit threshold. */
+  pinchScreenRatioExit: number;
+  /** Per-hand calibrated pinch overrides (recorded 2s touching + 2s 1cm apart). */
+  perHandPinch: Partial<Record<Handedness, PerHandPinchCalibration>>;
+  /** Legacy compatibility fields kept clamped tightly for older UI helpers. */
   pinchEnterRatio: number;
   pinchExitRatio: number;
   curlThreshold: number;
@@ -107,8 +181,18 @@ export interface CalibrationSettings {
   cursorSensitivity: number;
   /** True to allow gesture triggers; false pauses gesture actions while keeping skeleton visible. */
   gesturesEnabled: boolean;
-  /** Dwell required for deliberate undo/redo three-finger hold (ms). */
+  /** Dwell required for deliberate hold actions (ms). */
   threeFingerDwellMs: number;
+  /** Pose classifier enter/exit/margin thresholds. */
+  poseEnterScore: number;
+  poseExitScore: number;
+  poseMargin: number;
+  /** User action remaps: gestureId -> custom action key. */
+  gestureRemap: Record<string, string>;
+  /** Gesture IDs turned off by the user. */
+  disabledGestures: string[];
+  /** Show live pinch debug overlay on camera PiP / viewport. */
+  showPinchDebug: boolean;
 }
 
 export type CameraStatus =
