@@ -1,10 +1,11 @@
 import type { GestureSnapshot } from '../types/spatial';
 import { GESTURE_LABELS } from '../gestures/gestureEngine';
 import { FINGERTIP_INDICES, HAND_CONNECTIONS } from '../tracking/handTracker';
+import { PINCH_FINGERS } from '../tracking/pinchDetector';
 
 /**
- * Draw crisp glowing holographic hand skeletons over either the PIP webcam canvas
- * or the translucent full-viewport interaction overlay.
+ * Draw crisp CAD hand skeletons, pre-commit progress rings, resolved action badges,
+ * destructive confirmation prompt, and optional pinch debug telemetry overlay.
  */
 export function drawHandSkeletonOverlay(
   ctx: CanvasRenderingContext2D,
@@ -16,6 +17,7 @@ export function drawHandSkeletonOverlay(
     mirror?: boolean;
     showVideo?: boolean;
     showLabels?: boolean;
+    showPinchDebug?: boolean;
     subtle?: boolean;
   } = {},
 ): void {
@@ -27,12 +29,11 @@ export function drawHandSkeletonOverlay(
       ctx.translate(width, 0);
       ctx.scale(-1, 1);
     }
-    ctx.globalAlpha = 0.78;
+    ctx.globalAlpha = 0.85;
     ctx.drawImage(options.video, 0, 0, width, height);
     ctx.restore();
 
-    // Subtle navy tint so cyan skeleton pops cleanly without harshness
-    ctx.fillStyle = 'rgba(6, 12, 24, 0.34)';
+    ctx.fillStyle = 'rgba(22, 30, 38, 0.25)';
     ctx.fillRect(0, 0, width, height);
   }
 
@@ -43,28 +44,16 @@ export function drawHandSkeletonOverlay(
 
     const isRight = hand.handedness === 'Right';
     const baseColor = hand.occluded
-      ? 'rgba(148, 163, 184, 0.45)'
+      ? 'rgba(130, 140, 152, 0.55)'
       : isRight
-        ? 'rgba(34, 211, 238, 0.92)'
-        : 'rgba(96, 165, 250, 0.92)';
-    const glowColor = isRight ? 'rgba(34, 211, 238, 0.42)' : 'rgba(96, 165, 250, 0.38)';
-    const alphaScale = options.subtle ? 0.65 : 1;
+        ? 'rgba(22, 104, 197, 0.92)'
+        : 'rgba(224, 138, 0, 0.92)';
+    const alphaScale = options.subtle ? 0.7 : 1;
 
     ctx.save();
     ctx.globalAlpha = alphaScale;
-
-    // Bone connections with soft restrained outer pass (cheap vs canvas shadowBlur!)
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-
-    ctx.strokeStyle = glowColor;
-    ctx.lineWidth = options.subtle ? 4.5 : 5;
-    ctx.beginPath();
-    for (const [a, b] of HAND_CONNECTIONS) {
-      ctx.moveTo(lm[a].x * width, lm[a].y * height);
-      ctx.lineTo(lm[b].x * width, lm[b].y * height);
-    }
-    ctx.stroke();
 
     ctx.strokeStyle = baseColor;
     ctx.lineWidth = options.subtle ? 1.5 : 1.75;
@@ -80,18 +69,16 @@ export function drawHandSkeletonOverlay(
       const x = lm[i].x * width;
       const y = lm[i].y * height;
       const isTip = (FINGERTIP_INDICES as readonly number[]).includes(i);
-      const r = isTip ? (options.subtle ? 3.5 : 4) : 2.1;
-
-      ctx.fillStyle = isTip ? '#edf2f7' : baseColor;
+      const r = isTip ? 3.5 : 2;
+      ctx.fillStyle = isTip ? '#FFFFFF' : baseColor;
       ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
-
       if (isTip) {
         ctx.strokeStyle = baseColor;
-        ctx.lineWidth = 1.25;
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.arc(x, y, r + 2.8, 0, Math.PI * 2);
+        ctx.arc(x, y, r + 2, 0, Math.PI * 2);
         ctx.stroke();
       }
     }
@@ -103,25 +90,43 @@ export function drawHandSkeletonOverlay(
     const flash = state && state.acceptedFlashMs > 0 ? 1 : 0;
 
     if (isPinching) {
-      ctx.strokeStyle = '#edf2f7';
+      ctx.strokeStyle = '#FFFFFF';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(px, py, options.subtle ? 11 : 10, 0, Math.PI * 2);
+      ctx.arc(px, py, 10, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.fillStyle = 'rgba(34, 211, 238, 0.35)';
+      ctx.fillStyle = 'rgba(22, 104, 197, 0.35)';
       ctx.beginPath();
-      ctx.arc(px, py, options.subtle ? 8 : 7, 0, Math.PI * 2);
+      ctx.arc(px, py, 8, 0, Math.PI * 2);
       ctx.fill();
-    } else if (state && state.dwellProgress > 0.12 && state.rawGesture !== 'none') {
-      // Dwell confirmation progress arc around index tip
-      const ix = hand.indexTip.x * width;
-      const iy = hand.indexTip.y * height;
-      ctx.strokeStyle = baseColor;
-      ctx.lineWidth = 2;
+    } else if (state && state.dwellProgress > 0.08 && state.candidateGesture && state.candidateGesture !== 'none') {
+      // Pre-commit hold progress ring around palm / index tip
+      const rx = hand.indexTip.x * width;
+      const ry = hand.indexTip.y * height;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(ix, iy, 12, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * state.dwellProgress);
+      ctx.arc(rx, ry, 14, 0, Math.PI * 2);
       ctx.stroke();
+
+      ctx.strokeStyle = '#1668C5';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(rx, ry, 14, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * state.dwellProgress);
+      ctx.stroke();
+
+      if (state.pendingActionLabel && options.showLabels) {
+        const txt = state.pendingActionLabel;
+        ctx.font = '500 10px "IBM Plex Sans", system-ui, sans-serif';
+        const tw = ctx.measureText(txt).width;
+        const bx = Math.max(4, Math.min(width - tw - 12, rx - tw * 0.5 - 5));
+        const by = Math.max(4, ry - 34);
+        ctx.fillStyle = 'rgba(31, 38, 45, 0.9)';
+        ctx.fillRect(bx, by, tw + 10, 17);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText(txt, bx + 5, by + 12);
+      }
     }
 
     // Accepted gesture ring pulse
@@ -129,29 +134,29 @@ export function drawHandSkeletonOverlay(
       const cx = hand.palmCenter.x * width;
       const cy = hand.palmCenter.y * height;
       const t = 1 - Math.min(1, (state?.acceptedFlashMs ?? 0) / 340);
-      ctx.strokeStyle = `rgba(52, 211, 153, ${(1 - t) * 0.9})`;
+      ctx.strokeStyle = `rgba(22, 104, 197, ${(1 - t) * 0.9})`;
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(cx, cy, 18 + t * 24, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 16 + t * 22, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    // Minimal crisp handedness + gesture label near palm
+    // Handedness + active gesture badge
     if (options.showLabels) {
       const cx = hand.palmCenter.x * width;
       const cy = hand.palmCenter.y * height;
       const gLabel = state ? GESTURE_LABELS[state.activeGesture] : 'Idle';
       const txt = `${hand.handedness[0]} · ${gLabel}`;
-      ctx.font = '500 10px "JetBrains Mono", ui-monospace, monospace';
+      ctx.font = '500 10px "IBM Plex Mono", ui-monospace, monospace';
       const tw = ctx.measureText(txt).width;
       const bx = Math.max(4, Math.min(width - tw - 14, cx - tw * 0.5 - 5));
-      const by = Math.max(4, Math.min(height - 20, cy + 20));
-      ctx.fillStyle = 'rgba(6, 10, 18, 0.82)';
+      const by = Math.max(4, Math.min(height - 20, cy + 18));
+      ctx.fillStyle = 'rgba(31, 38, 45, 0.88)';
       ctx.fillRect(bx, by, tw + 10, 16);
       ctx.strokeStyle = baseColor;
       ctx.lineWidth = 1;
       ctx.strokeRect(bx, by, tw + 10, 16);
-      ctx.fillStyle = '#edf2f7';
+      ctx.fillStyle = '#FFFFFF';
       ctx.fillText(txt, bx + 5, by + 11.5);
     }
 
@@ -169,12 +174,55 @@ export function drawHandSkeletonOverlay(
 
     ctx.save();
     ctx.setLineDash([4, 4]);
-    ctx.strokeStyle = active ? 'rgba(52, 211, 153, 0.9)' : 'rgba(148, 179, 214, 0.4)';
+    ctx.strokeStyle = active ? 'rgba(22, 104, 197, 0.95)' : 'rgba(130, 140, 152, 0.5)';
     ctx.lineWidth = active ? 2 : 1;
     ctx.beginPath();
     ctx.moveTo(x0, y0);
     ctx.lineTo(x1, y1);
     ctx.stroke();
+    ctx.restore();
+  }
+
+  // Pinch debug telemetry overlay (Part 1, item 8)
+  if (options.showPinchDebug && snapshot.hands.length > 0 && !options.subtle) {
+    ctx.save();
+    ctx.font = '500 9.5px "IBM Plex Mono", ui-monospace, monospace';
+    let y = 10;
+    for (const hand of snapshot.hands) {
+      const p = hand.pinches;
+      if (!p) continue;
+      const boxH = 14 + PINCH_FINGERS.length * 12;
+      ctx.fillStyle = 'rgba(20, 26, 32, 0.84)';
+      ctx.fillRect(6, y, Math.min(width - 12, 236), boxH);
+      ctx.fillStyle = '#E5ECF3';
+      ctx.fillText(`${hand.handedness} Pinch Debug (3D cm · 2D/W · pass)`, 10, y + 10);
+      y += 14;
+      for (const f of PINCH_FINGERS) {
+        const d = p[f];
+        const tag = f[0].toUpperCase();
+        const st = d.pinching ? 'PINCH' : d.blockedReason ? 'BLK' : 'open';
+        const line = `${tag}: ${d.worldDistCm.toFixed(1)}cm ${d.worldPass ? '✓' : '×'} · ${d.screenPalmRatio.toFixed(2)} ${d.screenPass ? '✓' : '×'} · ${st}`;
+        ctx.fillStyle = d.pinching ? '#60A5FA' : d.blockedReason ? '#F59E0B' : '#CBD5E1';
+        ctx.fillText(line, 10, y + 8);
+        y += 12;
+      }
+      y += 6;
+    }
+    ctx.restore();
+  }
+
+  // Destructive confirmation banner
+  if (snapshot.pendingConfirm) {
+    const txt = snapshot.pendingConfirm.label;
+    ctx.save();
+    ctx.font = '600 11px "IBM Plex Sans", system-ui, sans-serif';
+    const tw = ctx.measureText(txt).width;
+    const bx = Math.max(8, (width - tw - 20) * 0.5);
+    const by = Math.max(8, height - 34);
+    ctx.fillStyle = '#B3261E';
+    ctx.fillRect(bx, by, tw + 20, 24);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(txt, bx + 10, by + 16);
     ctx.restore();
   }
 }

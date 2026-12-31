@@ -17,7 +17,7 @@ import type {
   Vec3,
 } from '../types/spatial';
 import { CATALOG_BY_ID, GESTURE_LABELS } from './gestureCatalog';
-import { extractPoseFeatures, L, smoothstep, type HandPoseFeatures } from './poseFeatures';
+import { extractPoseFeatures, smoothstep, type HandPoseFeatures } from './poseFeatures';
 import { DEFAULT_PINCH_THRESHOLDS, dist2DAspect, PinchDetector, type PinchStateMap } from '../tracking/pinchDetector';
 
 export { GESTURE_CATALOG, GESTURE_LABELS, CATALOG_BY_ID } from './gestureCatalog';

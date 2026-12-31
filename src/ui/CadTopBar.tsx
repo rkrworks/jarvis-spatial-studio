@@ -264,6 +264,16 @@ export function CadTopBar({ cameraStatus, onToggleCamera }: CadTopBarProps) {
 
         <button
           type="button"
+          className="cad-btn"
+          onClick={() => useCadStore.getState().setGestureLabOpen(true)}
+          title="Open Gesture Lab (pinch debug, calibration, 32 gestures, tutorial)"
+          aria-label="Open gesture lab"
+        >
+          <span>Gestures</span>
+        </button>
+
+        <button
+          type="button"
           className={`cad-btn ${camLive ? 'cad-btn--active' : ''}`}
           onClick={onToggleCamera}
           disabled={camBusy}

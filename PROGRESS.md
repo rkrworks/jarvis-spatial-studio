@@ -44,7 +44,20 @@ Statuses: `done` | `partial` | `not started`
 | 7 | Editable parametric timeline | done | `src/ui/TimelineBar.tsx` + feature editor in `PropertiesPanel.tsx` (edit, suppress, delete, regenerate) |
 | 8 | File exchange (STL & STEP export/import) | done | `src/geometry/stlIO.ts` (binary/ASCII STL, unit tested) + OpenCascade STEP AP214 export/import |
 | 9 | Section view with draggable cutting plane | done | `THREE.Plane` local clipping + X/Y/Z axis & offset slider; verified visually in `cad-dark-section.png` |
-| 10 | Reliable hand control (guided calibration & pre-commit feedback) | partial (needs real webcam) | 3-step guided calibration wizard + live pre-commit action cue implemented in UI/store; physical webcam gesture tracking requires real hardware camera |
+| 10 | Reliable hand control (guided calibration & pre-commit feedback) | partial (needs real webcam) | 3-step guided calibration wizard + metric v2 pinch + Gesture Lab + pre-commit progress ring & action badge implemented; physical webcam verification requires real hardware camera |
+
+## Gesture Upgrade (`jarvis-gesture-prompt.md`)
+
+| Part | Item | Status | Notes |
+| --- | --- | --- | --- |
+| Part 1 | Metric 3D pinch (`worldLandmarks`, 1€ filter, no `z*0.5`) | done | `src/tracking/pinchDetector.ts`; defaults enter `< 2.0 cm`, exit `> 3.0 cm`; dual check with aspect-corrected screen/palm-width ratio (foreshortening floor `0.68 × palmLength`) |
+| Part 1 | Debounce (3 enter / 2 exit) & guards (occluded, low-conf, edge, fist) | done | Verified across all 4 guards and thumb-to-index/middle/ring/little pinches |
+| Part 1 | Versioned settings key `jarvis_spatial_calibration_v2` | done | Discards legacy `v1` loose `0.42/0.58` ratios on load; UI clamped to `1.0–2.8 cm` enter |
+| Part 1 | Per-hand 2s touching + 2s 1cm calibration & overlap check | done | Implemented in `calibratePinchThresholds()` & `GestureLabModal.tsx` (unit tested) |
+| Part 1 | Live pinch debug overlay | done | Toggleable on camera PiP (`showPinchDebug`): 3D cm, 2D/W ratio, pass/fail ticks, streak, state/guard |
+| Part 1 | Acceptance tests (synthetic multi-angle, both hands, Z-axis gaps) | done (synthetic) / pending (real webcam) | **Measured (`src/tests/pinch-and-gestures.test.ts`):** `6 cm = 0/216`, `3 cm = 0/216`, `touching ≤200 ms = 100% (36/36)`, median/p95 latency `66.7 ms`, guards `4/4 PASS`. Real recorded webcam clips still require physical camera. |
+| Part 2 | Unified 32-gesture classifier (24 one-hand + 8 two-hand) | done (core + unit tests) / partial (real webcam) | Scoring adapted from MIT `open-source-hands` (`THIRD_PARTY_NOTICES.md`). Clear-winner margin, enter/exit hysteresis, hold times, cooldowns, context gating (`idle`/`dragging`/`sketching`), destructive confirm (`cross_index_delete` → `thumbs_up`). Synthetic confusion matrix: **100% (102/102, 0 confused pairs)**. |
+| Part 2 | Gesture Lab (live scores, confusion table, remap/disable, tutorial in groups of 5) | done | `src/ui/GestureLabModal.tsx` accessible from Top Bar `Gestures` button & Properties panel |
 
 ## Verification Summary
 - `tsc --noEmit`: exit `0`

@@ -4,7 +4,7 @@ import { HandTracker } from './tracking/handTracker';
 import { GestureEngine } from './gestures/gestureEngine';
 import { SpatialViewportEngine, type BoxSelectRect, type ProjectedLabel } from './rendering/viewportEngine';
 import { drawHandSkeletonOverlay } from './rendering/handOverlay';
-import { CAMERA_RESOLUTIONS, type CameraStatus, type TrackingStatus } from './types/spatial';
+import { CAMERA_RESOLUTIONS, type CameraStatus, type GestureSnapshot, type TrackingStatus } from './types/spatial';
 import { useSceneStore } from './scene/sceneStore';
 import { useCadStore } from './scene/cadStore';
 import { CadTopBar } from './ui/CadTopBar';
@@ -17,6 +17,7 @@ import { SketchOverlayCanvas } from './ui/SketchOverlayCanvas';
 import { MovableCameraPip } from './ui/MovableCameraPip';
 import { VoiceModal } from './ui/VoiceModal';
 import { SettingsModal } from './ui/SettingsModal';
+import { GestureLabModal } from './ui/GestureLabModal';
 
 const GUIDANCE_BY_TOOL: Record<string, string> = {
   select: 'Click a body to select · Shift+drag to box-select · Wheel zooms to cursor · Double-click sets orbit pivot.',
@@ -30,6 +31,11 @@ const GUIDANCE_BY_TOOL: Record<string, string> = {
   edit_mesh: 'Click a feature edge or face handle to adjust geometry.',
 };
 
+function snapshotCheckDragging(_engine: SpatialViewportEngine | null): boolean {
+  const st = useSceneStore.getState();
+  return Boolean(st.pendingBox || st.activeStrokePoints.length > 0);
+}
+
 export function App() {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<SpatialViewportEngine | null>(null);
@@ -38,6 +44,8 @@ export function App() {
   const cameraRef = useRef<CameraManager | null>(null);
   const trackerRef = useRef<HandTracker | null>(null);
   const gestureRef = useRef<GestureEngine | null>(null);
+  const latestSnapshotRef = useRef<GestureSnapshot | null>(null);
+  const lastDispatchedEventIdRef = useRef<number>(0);
 
   const [cameraStatus, setCameraStatus] = useState<CameraStatus>('idle');
   const [trackingStatus, setTrackingStatus] = useState<TrackingStatus>('idle');
@@ -68,7 +76,7 @@ export function App() {
   const sketchActive = useCadStore((s) => s.sketchActive);
 
   useEffect(() => {
-    trackerRef.current?.setSmoothing(calibration.smoothingMinCutoff, calibration.smoothingBeta);
+    trackerRef.current?.setCalibration(calibration);
     gestureRef.current?.setCalibration(calibration);
   }, [calibration]);
 
@@ -143,14 +151,56 @@ export function App() {
           trackCount = 0;
           trackWin = now;
         }
-        const snapshot = gst.update(hands, now);
+        const calNow = useSceneStore.getState().calibration;
+        const cadNow = useCadStore.getState();
+        const gestureCtx = cadNow.sketchActive
+          ? 'sketching'
+          : snapshotCheckDragging(engineRef.current)
+            ? 'dragging'
+            : 'idle';
+        const snapshot = gst.update(hands, now, gestureCtx);
+        latestSnapshotRef.current = snapshot;
         engine.applyGestureSnapshot(snapshot);
+
+        // Dispatch newly accepted discrete 32-gesture actions once per event ID
+        if (snapshot.lastEvent && snapshot.lastEvent.accepted && !snapshot.lastEvent.pendingConfirm && snapshot.lastEvent.id !== lastDispatchedEventIdRef.current) {
+          lastDispatchedEventIdRef.current = snapshot.lastEvent.id;
+          const ev = snapshot.lastEvent;
+          const st = useSceneStore.getState();
+          switch (ev.gesture) {
+            case 'pinch_ring': st.undo(); break;
+            case 'pinch_little': st.redo(); break;
+            case 'four_finger': st.requestFocusSelected(); break;
+            case 'both_palms_open': cadNow.requestView('iso'); break;
+            case 'pinky_up': cadNow.setRibbonTab('sketch'); break;
+            case 'call_sign': st.setVoiceOpen(true); break;
+            case 'l_shape': st.setActiveTool('measure_distance'); break;
+            case 'ok_sign': cadNow.toggleSnapFlag('endpoint'); break;
+            case 'rock_sign': {
+              const id = st.selectedIds[0];
+              const obj = id ? st.getActiveWorkspace().objects.find((o) => o.id === id) : undefined;
+              if (obj) st.updateObject(obj.id, { wireframe: !obj.wireframe }, true);
+              break;
+            }
+            case 'swipe_up': cadNow.setPanelOpen('left', true); cadNow.setPanelOpen('right', true); break;
+            case 'swipe_down': cadNow.setPanelOpen('left', false); cadNow.setPanelOpen('right', false); break;
+            case 'cross_index_delete': st.deleteSelected(); st.pushToast('Deleted via confirmed crossed-index gesture.', 'ok'); break;
+            case 'palms_together': {
+              const id = st.selectedIds[0];
+              const obj = id ? st.getActiveWorkspace().objects.find((o) => o.id === id) : undefined;
+              if (obj) st.updateObject(obj.id, { visible: !obj.visible }, true);
+              break;
+            }
+            case 'circle_draw': cadNow.setRibbonTab('sketch'); cadNow.setSketchTool('circle'); break;
+          }
+        }
 
         const octx = handOverlayRef.current?.getContext('2d');
         if (octx && handOverlayRef.current) {
           drawHandSkeletonOverlay(octx, handOverlayRef.current.width, handOverlayRef.current.height, snapshot, {
             showVideo: false,
-            showLabels: false,
+            showLabels: true,
+            showPinchDebug: false,
             subtle: true,
           });
         }
@@ -163,6 +213,7 @@ export function App() {
               mirror: true,
               showVideo: true,
               showLabels: true,
+              showPinchDebug: calNow.showPinchDebug,
             });
           }
         }
@@ -365,6 +416,7 @@ export function App() {
 
         <VoiceModal />
         <SettingsModal />
+        <GestureLabModal snapshotRef={latestSnapshotRef} />
       </main>
 
       <TimelineBar
