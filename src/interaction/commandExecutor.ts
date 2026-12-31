@@ -23,6 +23,9 @@ export function executeSafeCommand(cmd: SafeAppCommand): CommandExecutionResult 
       if (!activeObj || activeObj.kind === 'group') {
         return { ok: false, message: 'Select an object first to set its dimensions.' };
       }
+      if (activeObj.locked) {
+        return { ok: false, message: `"${activeObj.name}" is locked. Unlock it first.` };
+      }
       const unit = cmd.unit ?? ws.unit;
       const meters = unitToMeters(cmd.value ?? 1, unit, ws.calibrationFactor);
       const dim = cmd.dimension ?? 'width';
@@ -37,18 +40,36 @@ export function executeSafeCommand(cmd: SafeAppCommand): CommandExecutionResult 
           nextParams.depth = Math.max(0.02, meters);
         }
         store.updateObject(activeObj.id, { params: nextParams }, true);
-      } else if (activeObj.kind === 'sphere' || activeObj.kind === 'cone' || activeObj.kind === 'pyramid' || activeObj.kind === 'torus') {
-        const r = dim === 'diameter' ? meters * 0.5 : meters;
+      } else if (activeObj.kind === 'sphere' || activeObj.kind === 'cone' || activeObj.kind === 'pyramid') {
+        // B5: width/depth/diameter map to axis-aligned bounding width (4-sided rotated pyramid has width = r * sqrt(2)).
         if (dim === 'height' && (activeObj.kind === 'cone' || activeObj.kind === 'pyramid')) {
           store.updateObject(activeObj.id, { params: { height: Math.max(0.02, meters) } }, true);
         } else {
+          const isSquarePyramid = activeObj.kind === 'pyramid' && (activeObj.params.sides ?? 4) === 4;
+          const r =
+            dim === 'radius'
+              ? meters
+              : isSquarePyramid
+                ? meters / Math.SQRT2
+                : meters * 0.5;
           store.updateObject(activeObj.id, { params: { radius: Math.max(0.02, r) } }, true);
+        }
+      } else if (activeObj.kind === 'torus') {
+        // B5: outer width/depth/diameter of torus = 2 * (radius + tube)
+        if (dim === 'height') {
+          store.updateObject(activeObj.id, { params: { tube: Math.max(0.01, meters * 0.5) } }, true);
+        } else if (dim === 'radius') {
+          store.updateObject(activeObj.id, { params: { radius: Math.max(0.02, meters) } }, true);
+        } else {
+          const tube = activeObj.params.tube ?? 0.18;
+          const r = Math.max(0.04, meters * 0.5 - tube);
+          store.updateObject(activeObj.id, { params: { radius: r } }, true);
         }
       } else if (activeObj.kind === 'cylinder') {
         if (dim === 'height') {
           store.updateObject(activeObj.id, { params: { height: Math.max(0.02, meters) } }, true);
         } else {
-          const r = dim === 'diameter' ? meters * 0.5 : meters;
+          const r = dim === 'radius' ? meters : meters * 0.5;
           store.updateObject(activeObj.id, { params: { radiusTop: r, radiusBottom: r, radius: r } }, true);
         }
       } else {
@@ -75,6 +96,9 @@ export function executeSafeCommand(cmd: SafeAppCommand): CommandExecutionResult 
       if (!activeObj) return { ok: false, message: 'Select an object to rotate.' };
       const axis = cmd.axis ?? 'y';
       const deltaRad = degToRad(cmd.degrees ?? 45);
+      if (activeObj.locked) {
+        return { ok: false, message: `"${activeObj.name}" is locked. Unlock it first.` };
+      }
       const rot: Vec3 = [...activeObj.rotation];
       const idx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
       rot[idx] = cmd.relative === false ? deltaRad : rot[idx] + deltaRad;
@@ -88,6 +112,7 @@ export function executeSafeCommand(cmd: SafeAppCommand): CommandExecutionResult 
 
     case 'scale_object': {
       if (!activeObj) return { ok: false, message: 'Select an object to scale.' };
+      if (activeObj.locked) return { ok: false, message: `"${activeObj.name}" is locked.` };
       const v = cmd.value ?? 1;
       const scale: Vec3 = cmd.relative
         ? [activeObj.scale[0] * v, activeObj.scale[1] * v, activeObj.scale[2] * v]
@@ -98,6 +123,7 @@ export function executeSafeCommand(cmd: SafeAppCommand): CommandExecutionResult 
 
     case 'set_position': {
       if (!activeObj || !cmd.vector) return { ok: false, message: 'Select an object to move.' };
+      if (activeObj.locked) return { ok: false, message: `"${activeObj.name}" is locked.` };
       const unit = cmd.unit ?? ws.unit;
       const dx = unitToMeters(cmd.vector[0], unit, ws.calibrationFactor);
       const dy = unitToMeters(cmd.vector[1], unit, ws.calibrationFactor);
@@ -109,23 +135,25 @@ export function executeSafeCommand(cmd: SafeAppCommand): CommandExecutionResult 
       return { ok: true, message: `Moved ${activeObj.name}.`, command: cmd };
     }
 
-    case 'duplicate_selected':
-      if (store.selectedIds.length === 0) return { ok: false, message: 'Select an object to duplicate.' };
-      store.duplicateSelected();
-      return { ok: true, message: 'Duplicated selected object.', command: cmd };
+    case 'duplicate_selected': {
+      const r = store.duplicateSelected();
+      return { ok: r.ok, message: r.message, command: cmd };
+    }
 
-    case 'delete_selected':
-      if (store.selectedIds.length === 0) return { ok: false, message: 'Select an object to delete.' };
-      store.deleteSelected();
-      return { ok: true, message: 'Deleted selected object.', command: cmd };
+    case 'delete_selected': {
+      const r = store.deleteSelected();
+      return { ok: r.ok, message: r.message, command: cmd };
+    }
 
-    case 'mirror_selected':
-      store.mirrorSelected(cmd.axis ?? 'x');
-      return { ok: true, message: `Mirrored across ${(cmd.axis ?? 'x').toUpperCase()}.`, command: cmd };
+    case 'mirror_selected': {
+      const r = store.mirrorSelected(cmd.axis ?? 'x');
+      return { ok: r.ok, message: r.message, command: cmd };
+    }
 
-    case 'subdivide_selected':
-      store.subdivideSelected();
-      return { ok: true, message: 'Subdivided selected mesh.', command: cmd };
+    case 'subdivide_selected': {
+      const r = store.subdivideSelected();
+      return { ok: r.ok, message: r.message, command: cmd };
+    }
 
     case 'measure_mode':
       store.setActiveTool('measure_distance');

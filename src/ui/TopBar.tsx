@@ -14,9 +14,10 @@ import {
   Undo2,
   Upload,
 } from 'lucide-react';
-import type { CameraStatus, SceneWorkspace } from '../types/spatial';
+import type { CameraStatus } from '../types/spatial';
 import { useSceneStore } from '../scene/sceneStore';
 import { exportSceneToGLB, exportSceneToOBJ, exportWorkspaceJSON } from '../geometry/exporters';
+import { validateWorkspacePayload } from '../scene/migrations';
 
 interface TopBarProps {
   cameraStatus: CameraStatus;
@@ -28,8 +29,8 @@ export function TopBar({ cameraStatus, onToggleCamera }: TopBarProps) {
   const activeId = useSceneStore((s) => s.activeWorkspaceId);
   const workspaceMode = useSceneStore((s) => s.workspaceMode);
   const cameraProjection = useSceneStore((s) => s.cameraProjection);
-  const canUndo = useSceneStore((s) => s.historyPast.length > 0);
-  const canRedo = useSceneStore((s) => s.historyFuture.length > 0);
+  const canUndo = useSceneStore((s) => s.canUndo);
+  const canRedo = useSceneStore((s) => s.canRedo);
   const saveStatus = useSceneStore((s) => s.saveStatus);
   const inspectorOpen = useSceneStore((s) => s.inspectorOpen);
   const voiceOpen = useSceneStore((s) => s.voiceOpen);
@@ -53,19 +54,21 @@ export function TopBar({ cameraStatus, onToggleCamera }: TopBarProps) {
 
   const activeWs = workspaces.find((w) => w.id === activeId) ?? workspaces[0];
 
-  const handleSave = () => {
-    saveToStorage();
-    pushToast(`Saved "${activeWs.name}" locally.`, 'ok');
+  const handleSave = async () => {
+    const ok = await saveToStorage();
+    if (ok) pushToast(`Saved "${activeWs.name}" locally.`, 'ok');
   };
 
   const handleImportFile = async (file: File) => {
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as SceneWorkspace;
-      if (!parsed || !Array.isArray(parsed.objects)) {
-        throw new Error('Invalid JARVIS workspace JSON.');
+      const parsed: unknown = JSON.parse(text);
+      // B24: Strict full-schema validation before importing.
+      const res = validateWorkspacePayload(parsed);
+      if (!res.ok) {
+        throw new Error(res.error);
       }
-      importWorkspace(parsed);
+      importWorkspace(res.workspace);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed to import file.', 'err');
     }

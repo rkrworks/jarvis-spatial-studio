@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { ObjectMetrics, SceneObjectData, Vec3 } from '../types/spatial';
 import { buildGeometry } from './primitives';
+import { buildLocalMatrix, computeWorldMatrixMap } from '../scene/sceneGraph';
 import { polygonPerimeter2D, polylineLength, v3Cross, v3Dot, v3Len, v3Sub } from './math';
 
 /** Compute exact surface area and signed tetrahedron volume of a transformed BufferGeometry. */
@@ -84,8 +85,11 @@ export function computeRawMeshMetrics(
   return { surfaceArea, volume: Math.abs(signedVolume), triangleCount: triCount };
 }
 
-/** Compute full mathematical metrics for a SceneObjectData (including transform). */
-export function computeObjectMetrics(obj: SceneObjectData): ObjectMetrics {
+/** Compute full mathematical metrics for a SceneObjectData (using shared scene-graph world matrix). */
+export function computeObjectMetrics(
+  obj: SceneObjectData,
+  allObjects?: ReadonlyArray<SceneObjectData>,
+): ObjectMetrics {
   if (obj.kind === 'group') {
     return {
       width: 0,
@@ -105,11 +109,9 @@ export function computeObjectMetrics(obj: SceneObjectData): ObjectMetrics {
   }
 
   const geo = buildGeometry(obj.kind, obj.params);
-  const matrix = new THREE.Matrix4().compose(
-    new THREE.Vector3(...obj.position),
-    new THREE.Quaternion().setFromEuler(new THREE.Euler(obj.rotation[0], obj.rotation[1], obj.rotation[2], 'XYZ')),
-    new THREE.Vector3(...obj.scale),
-  );
+  const matrix = allObjects
+    ? computeWorldMatrixMap(allObjects).get(obj.id) ?? buildLocalMatrix(obj)
+    : buildLocalMatrix(obj);
   const box = new THREE.Box3();
   const posAttr = geo.getAttribute('position');
   const tmp = new THREE.Vector3();

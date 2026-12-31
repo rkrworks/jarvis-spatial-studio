@@ -32,13 +32,14 @@ export function defaultParamsForKind(kind: PrimitiveKind): PrimitiveParams {
       return { sides: 6, radius: 0.65, extrudeDepth: 0.12, profile: regularPolygonProfile(6, 0.65) };
     case 'extrusion':
       return {
+        // B4: Centered around [0,0] so boundingMin.y sits cleanly at 0 when spawned via initialYForKind.
         profile: [
-          [-0.6, -0.4],
-          [0.6, -0.4],
-          [0.6, 0.1],
-          [0.1, 0.1],
-          [0.1, 0.6],
-          [-0.6, 0.6],
+          [-0.6, -0.5],
+          [0.6, -0.5],
+          [0.6, 0.0],
+          [0.05, 0.0],
+          [0.05, 0.5],
+          [-0.6, 0.5],
         ],
         extrudeDepth: 0.45,
         bevelEnabled: false,
@@ -232,7 +233,8 @@ export function strokeToProfile2D(
     const dy = p[1] - cy;
     const dz = p[2] - cz;
     if (plane === 'xy') return [dx, dy];
-    if (plane === 'yz') return [dz, dy];
+    // B3: Three.js rotateY(+PI/2) maps (u, v, z) -> (z, v, -u), so u = -dz preserves +Z without mirroring.
+    if (plane === 'yz') return [-dz, dy];
     return [dx, -dz];
   });
   return { profile, center: [cx, cy, cz] };
@@ -265,7 +267,20 @@ export function initialYForKind(kind: PrimitiveKind, params: PrimitiveParams): n
     case 'torus': return params.tube ?? 0.18;
     case 'plane': return 0.005;
     case 'polygon': return (params.extrudeDepth ?? 0.12) * 0.5;
-    case 'extrusion': return (params.extrudeDepth ?? 0.45) * 0.5;
+    case 'extrusion': {
+      if (params.drawPlane === 'xz') {
+        return (params.extrudeDepth ?? 0.45) * 0.5;
+      }
+      const profile = params.profile;
+      if (profile && profile.length > 0) {
+        let minY = Infinity;
+        for (const p of profile) {
+          if (p[1] < minY) minY = p[1];
+        }
+        if (Number.isFinite(minY)) return -minY;
+      }
+      return (params.extrudeDepth ?? 0.45) * 0.5;
+    }
     case 'sketch': return 0;
     case 'custom_mesh': return 0.5;
     case 'group': return 0;

@@ -2,19 +2,22 @@ import * as THREE from 'three';
 import { ADDITION, Brush, Evaluator, INTERSECTION, SUBTRACTION } from 'three-bvh-csg';
 import type { MeshEditMode, SceneObjectData, Vec3 } from '../types/spatial';
 import { buildGeometry, serializeBufferGeometry } from './primitives';
+import { buildLocalMatrix, computeWorldMatrixMap } from '../scene/sceneGraph';
+import { extractFeatureEdges } from '../interaction/snapping';
 
 export type BooleanOp = 'union' | 'difference' | 'intersection';
 
 /** Build a clean BufferGeometry baked into world space (non-indexed for CSG/safe editing). */
-export function buildWorldGeometry(obj: SceneObjectData): THREE.BufferGeometry {
+export function buildWorldGeometry(
+  obj: SceneObjectData,
+  allObjects?: ReadonlyArray<SceneObjectData>,
+): THREE.BufferGeometry {
   const geo = buildGeometry(obj.kind, obj.params);
   const nonIndexed = geo.index ? geo.toNonIndexed() : geo.clone();
   geo.dispose();
-  const matrix = new THREE.Matrix4().compose(
-    new THREE.Vector3(...obj.position),
-    new THREE.Quaternion().setFromEuler(new THREE.Euler(obj.rotation[0], obj.rotation[1], obj.rotation[2], 'XYZ')),
-    new THREE.Vector3(...obj.scale),
-  );
+  const matrix = allObjects
+    ? computeWorldMatrixMap(allObjects).get(obj.id) ?? buildLocalMatrix(obj)
+    : buildLocalMatrix(obj);
   nonIndexed.applyMatrix4(matrix);
   // Ensure consistent attribute set for CSG (position, normal, uv)
   if (!nonIndexed.getAttribute('normal')) {
@@ -55,9 +58,10 @@ export function performBooleanCSG(
   objA: SceneObjectData,
   objB: SceneObjectData,
   operation: BooleanOp,
+  allObjects?: ReadonlyArray<SceneObjectData>,
 ): { position: Vec3; positions: number[]; indices: number[] } {
-  const geoA = buildWorldGeometry(objA);
-  const geoB = buildWorldGeometry(objB);
+  const geoA = buildWorldGeometry(objA, allObjects);
+  const geoB = buildWorldGeometry(objB, allObjects);
   try {
     const brushA = new Brush(geoA);
     brushA.updateMatrixWorld();
@@ -150,11 +154,12 @@ export function subdivideObjectGeometry(obj: SceneObjectData): { positions: numb
 /** Combine multiple scene objects in world space into one recentered custom_mesh. */
 export function combineObjectsGeometry(
   objects: ReadonlyArray<SceneObjectData>,
+  allObjects?: ReadonlyArray<SceneObjectData>,
 ): { position: Vec3; positions: number[]; indices: number[] } {
   const combined: number[] = [];
   for (const obj of objects) {
     if (obj.kind === 'group') continue;
-    const worldGeo = buildWorldGeometry(obj);
+    const worldGeo = buildWorldGeometry(obj, allObjects ?? objects);
     const pos = worldGeo.getAttribute('position');
     if (pos) {
       for (let i = 0; i < pos.array.length; i++) {
@@ -176,8 +181,9 @@ export function combineObjectsGeometry(
 /** Separate disconnected triangle shells (by shared quantized vertex positions) into distinct objects. */
 export function separateObjectGeometry(
   obj: SceneObjectData,
+  allObjects?: ReadonlyArray<SceneObjectData>,
 ): Array<{ position: Vec3; positions: number[]; indices: number[] }> {
-  const worldGeo = buildWorldGeometry(obj);
+  const worldGeo = buildWorldGeometry(obj, allObjects);
   const pos = worldGeo.getAttribute('position');
   if (!pos || pos.count < 3) {
     worldGeo.dispose();
@@ -257,7 +263,11 @@ export interface SubElementHandle {
 }
 
 /** Extract editable vertices, edges, or faces from a SceneObjectData. */
-export function extractSubElements(obj: SceneObjectData, mode: MeshEditMode): SubElementHandle[] {
+export function extractSubElements(
+  obj: SceneObjectData,
+  mode: MeshEditMode,
+  allObjects?: ReadonlyArray<SceneObjectData>,
+): SubElementHandle[] {
   const geo = buildGeometry(obj.kind, obj.params);
   const nonIdx = geo.index ? geo.toNonIndexed() : geo.clone();
   geo.dispose();
@@ -267,11 +277,9 @@ export function extractSubElements(obj: SceneObjectData, mode: MeshEditMode): Su
     return [];
   }
   const arr = pos.array;
-  const matrix = new THREE.Matrix4().compose(
-    new THREE.Vector3(...obj.position),
-    new THREE.Quaternion().setFromEuler(new THREE.Euler(obj.rotation[0], obj.rotation[1], obj.rotation[2], 'XYZ')),
-    new THREE.Vector3(...obj.scale),
-  );
+  const matrix = allObjects
+    ? computeWorldMatrixMap(allObjects).get(obj.id) ?? buildLocalMatrix(obj)
+    : buildLocalMatrix(obj);
   const tmp = new THREE.Vector3();
   const toWorld = (v: Vec3): Vec3 => {
     tmp.set(v[0], v[1], v[2]).applyMatrix4(matrix);
@@ -305,35 +313,26 @@ export function extractSubElements(obj: SceneObjectData, mode: MeshEditMode): Su
       });
     }
   } else if (mode === 'edge') {
-    const seen = new Set<string>();
-    const triCount = Math.floor(pos.count / 3);
+    // B19: Show TRUE feature edges (no coplanar triangle diagonals!)
+    const featureEdges = extractFeatureEdges(nonIdx, 25);
     let idx = 0;
-    for (let t = 0; t < triCount; t++) {
-      const pairs: Array<[number, number]> = [
-        [t * 3, t * 3 + 1],
-        [t * 3 + 1, t * 3 + 2],
-        [t * 3 + 2, t * 3],
+    for (const fe of featureEdges) {
+      const ka = q(fe.a.x, fe.a.y, fe.a.z);
+      const kb = q(fe.b.x, fe.b.y, fe.b.z);
+      const ca = vertClusters.get(ka);
+      const cb = vertClusters.get(kb);
+      if (!ca || !cb) continue;
+      const mid: Vec3 = [
+        (ca.pos[0] + cb.pos[0]) * 0.5,
+        (ca.pos[1] + cb.pos[1]) * 0.5,
+        (ca.pos[2] + cb.pos[2]) * 0.5,
       ];
-      for (const [a, b] of pairs) {
-        const ka = q(arr[a * 3], arr[a * 3 + 1], arr[a * 3 + 2]);
-        const kb = q(arr[b * 3], arr[b * 3 + 1], arr[b * 3 + 2]);
-        const eKey = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
-        if (seen.has(eKey)) continue;
-        seen.add(eKey);
-        const ca = vertClusters.get(ka)!;
-        const cb = vertClusters.get(kb)!;
-        const mid: Vec3 = [
-          (ca.pos[0] + cb.pos[0]) * 0.5,
-          (ca.pos[1] + cb.pos[1]) * 0.5,
-          (ca.pos[2] + cb.pos[2]) * 0.5,
-        ];
-        out.push({
-          index: idx++,
-          centerLocal: mid,
-          centerWorld: toWorld(mid),
-          vertexIndices: [...ca.indices, ...cb.indices],
-        });
-      }
+      out.push({
+        index: idx++,
+        centerLocal: mid,
+        centerWorld: toWorld(mid),
+        vertexIndices: [...ca.indices, ...cb.indices],
+      });
     }
   } else {
     const triCount = Math.floor(pos.count / 3);
@@ -368,6 +367,7 @@ export function moveSubElementVertices(
   obj: SceneObjectData,
   vertexIndices: ReadonlyArray<number>,
   worldDelta: Vec3,
+  allObjects?: ReadonlyArray<SceneObjectData>,
 ): { positions: number[]; indices: number[] } {
   const geo = buildGeometry(obj.kind, obj.params);
   const nonIdx = geo.index ? geo.toNonIndexed() : geo.clone();
@@ -375,13 +375,11 @@ export function moveSubElementVertices(
   const pos = nonIdx.getAttribute('position');
   const arr = Array.from(pos.array);
 
-  const invMat = new THREE.Matrix4()
-    .compose(
-      new THREE.Vector3(0, 0, 0),
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(obj.rotation[0], obj.rotation[1], obj.rotation[2], 'XYZ')),
-      new THREE.Vector3(...obj.scale),
-    )
-    .invert();
+  const worldMat = allObjects
+    ? computeWorldMatrixMap(allObjects).get(obj.id) ?? buildLocalMatrix(obj)
+    : buildLocalMatrix(obj);
+  const rotScale = worldMat.clone().setPosition(0, 0, 0);
+  const invMat = rotScale.invert();
   const localDelta = new THREE.Vector3(...worldDelta).applyMatrix4(invMat);
 
   const unique = new Set(vertexIndices);
@@ -396,7 +394,50 @@ export function moveSubElementVertices(
   return { positions: arr, indices: [] };
 }
 
-/** Extrude the selected object along its local Y (or profile depth for extrusion/polygon). */
+/** Check whether a SceneObjectData represents a closed, watertight solid eligible for CSG booleans (B27). */
+export function isWatertightSolid(obj: SceneObjectData): { ok: boolean; reason?: string } {
+  if (obj.kind === 'group') {
+    return { ok: false, reason: `"${obj.name}" is a group, not a solid body.` };
+  }
+  if (obj.kind === 'plane') {
+    return { ok: false, reason: `"${obj.name}" is an open plane, not a closed solid.` };
+  }
+  if (obj.kind === 'sketch' && !obj.params.closed) {
+    return { ok: false, reason: `"${obj.name}" is an open sketch stroke. Extrude or close it first.` };
+  }
+  if (obj.kind === 'custom_mesh') {
+    const geo = buildGeometry(obj.kind, obj.params);
+    const pos = geo.getAttribute('position');
+    if (!pos || pos.count < 12) {
+      geo.dispose();
+      return { ok: false, reason: `"${obj.name}" has too few triangles to be a solid.` };
+    }
+    const idx = geo.getIndex();
+    const triCount = Math.floor((idx ? idx.count : pos.count) / 3);
+    const counts = new Map<string, number>();
+    const q = (vi: number) =>
+      `${Math.round(pos.getX(vi) * 10000)}_${Math.round(pos.getY(vi) * 10000)}_${Math.round(pos.getZ(vi) * 10000)}`;
+    for (let t = 0; t < triCount; t++) {
+      const i0 = idx ? idx.getX(t * 3) : t * 3;
+      const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+      const pairs = [[q(i0), q(i1)], [q(i1), q(i2)], [q(i2), q(i0)]];
+      for (const [ka, kb] of pairs) {
+        const key = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    geo.dispose();
+    for (const c of counts.values()) {
+      if (c === 1) {
+        return { ok: false, reason: `"${obj.name}" is non-watertight (has open boundary edges).` };
+      }
+    }
+  }
+  return { ok: true };
+}
+
+/** Extrude the selected object along its local Y (B23: respects object rotation!). */
 export function extrudeObjectByDelta(
   obj: SceneObjectData,
   delta: number,
@@ -418,21 +459,22 @@ export function extrudeObjectByDelta(
       position: [obj.position[0], obj.position[1] + delta * 0.5, obj.position[2]],
     };
   }
-  if (obj.kind === 'box') {
-    const nextH = Math.max(0.05, (obj.params.height ?? 1) + delta);
+  if (obj.kind === 'box' || obj.kind === 'cylinder' || obj.kind === 'cone' || obj.kind === 'pyramid') {
+    const prevH = obj.params.height ?? (obj.kind === 'box' ? 1 : 1.1);
+    const nextH = Math.max(0.05, prevH + delta);
+    const halfShift = (nextH - prevH) * 0.5;
+    const localOffset = new THREE.Vector3(0, halfShift, 0).applyEuler(
+      new THREE.Euler(obj.rotation[0], obj.rotation[1], obj.rotation[2], 'XYZ'),
+    );
     return {
       params: { ...obj.params, height: nextH },
-      position: [obj.position[0], obj.position[1] + (nextH - (obj.params.height ?? 1)) * 0.5, obj.position[2]],
+      position: [
+        obj.position[0] + localOffset.x,
+        obj.position[1] + localOffset.y,
+        obj.position[2] + localOffset.z,
+      ],
     };
   }
-  if (obj.kind === 'cylinder' || obj.kind === 'cone' || obj.kind === 'pyramid') {
-    const nextH = Math.max(0.05, (obj.params.height ?? 1) + delta);
-    return {
-      params: { ...obj.params, height: nextH },
-      position: [obj.position[0], obj.position[1] + (nextH - (obj.params.height ?? 1)) * 0.5, obj.position[2]],
-    };
-  }
-  // Fallback scale along Y for organic meshes
   return {
     scale: [obj.scale[0], Math.max(0.1, obj.scale[1] + delta * 0.5), obj.scale[2]],
   };

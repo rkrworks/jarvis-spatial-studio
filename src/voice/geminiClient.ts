@@ -24,23 +24,29 @@ Allowed "type" values:
 - save_scene
 If the prompt cannot be mapped safely, return {"type":"invalid"}.`;
 
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+
 /**
- * Optional Gemini text-only command interpreter.
+ * Optional Gemini text-only command interpreter (B29).
+ * Uses `gemini-3.8-flash` (configurable) and passes key via `x-goog-api-key` header.
  * Never transmits webcam frames; never executes arbitrary code.
  * Output is strictly validated against validateSafeCommand().
  */
 export async function interpretCommandWithGemini(
   text: string,
   apiKey: string,
-  model = 'gemini-2.0-flash',
+  model = DEFAULT_GEMINI_MODEL,
 ): Promise<SafeAppCommand | null> {
   const key = apiKey.trim();
   if (!key) return null;
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const response = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': key,
+    },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
       contents: [{ role: 'user', parts: [{ text }] }],

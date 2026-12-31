@@ -46,7 +46,6 @@ export function ToolRail() {
   const activeTool = useSceneStore((s) => s.activeTool);
   const setActiveTool = useSceneStore((s) => s.setActiveTool);
   const requestFocusSelected = useSceneStore((s) => s.requestFocusSelected);
-  const addObject = useSceneStore((s) => s.addObject);
   const pushToast = useSceneStore((s) => s.pushToast);
 
   const [shapesOpen, setShapesOpen] = useState(false);
@@ -119,14 +118,9 @@ export function ToolRail() {
                       type="button"
                       className="prim-btn"
                       onClick={() => {
-                        if (p.id === 'box') {
-                          setActiveTool('box');
-                        } else {
-                          const kind = p.id === 'extrude' ? 'extrusion' : (p.id as 'sphere');
-                          const created = addObject(kind);
-                          pushToast(`Created ${created.name}.`, 'ok');
-                          setActiveTool('translate');
-                        }
+                        // B28: Switch to click/pinch-to-place tool (matching popover hint!)
+                        setActiveTool(p.id);
+                        pushToast(`${p.label}: click or pinch in viewport to place.`, 'info');
                         setShapesOpen(false);
                       }}
                     >

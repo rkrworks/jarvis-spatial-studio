@@ -229,6 +229,8 @@ export interface SceneObjectData {
   visible: boolean;
   locked: boolean;
   params: PrimitiveParams;
+  /** Monotonic revision incremented only when geometry-affecting fields (`kind`, `params`) change. */
+  geometryRevision?: number;
   createdAt: number;
 }
 
@@ -269,7 +271,11 @@ export interface ObjectMetrics {
   triangleCount: number;
 }
 
+export const CURRENT_WORKSPACE_SCHEMA_VERSION = 2;
+
 export interface SceneWorkspace {
+  /** Schema version for forward migrations (v1 legacy -> v2 with geometryRevision + scene graph). */
+  schemaVersion?: number;
   id: string;
   name: string;
   objects: SceneObjectData[];

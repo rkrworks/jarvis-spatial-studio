@@ -61,11 +61,24 @@ export function App() {
     gestureRef.current?.setCalibration(calibration);
   }, [calibration]);
 
-  // Debounced auto-save to localStorage
+  // Hydrate from IndexedDB on boot & flush unsaved changes on beforeunload (B25)
+  useEffect(() => {
+    void useSceneStore.getState().hydrateFromIDB();
+    const onBeforeUnload = () => {
+      const s = useSceneStore.getState();
+      if (s.saveStatus === 'dirty') {
+        void s.saveToStorage();
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
+
+  // Debounced auto-save to IndexedDB (with visible quota/error state)
   useEffect(() => {
     if (saveStatus !== 'dirty') return;
     const timer = setTimeout(() => {
-      saveToStorage();
+      void saveToStorage();
     }, 900);
     return () => clearTimeout(timer);
   }, [saveStatus, saveToStorage]);
@@ -294,6 +307,8 @@ export function App() {
       cam.stop();
       trk.reset();
       gestureRef.current?.reset();
+      // B21: Clear hand cursor, grab state, and two-hand state when stopping camera.
+      engineRef.current?.clearHandState();
       setTrackingStatus('idle');
       setShowPip(false);
       setGestureHud((prev) => ({

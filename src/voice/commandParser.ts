@@ -13,20 +13,83 @@ const PRIMITIVE_SYNONYMS: ReadonlyArray<[RegExp, PrimitiveKind]> = [
   [/\b(extrusion|extruded shape|bracket)\b/i, 'extrusion'],
 ];
 
-const NUMBER_WORDS: Record<string, number> = {
-  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5,
-  six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
-  fifteen: 15, twenty: 20, thirty: 30, forty: 40,
-  'forty five': 45, fifty: 50, sixty: 60, ninety: 90,
-  hundred: 100,
+const ONES: Record<string, number> = {
+  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
+  ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16,
+  seventeen: 17, eighteen: 18, nineteen: 19,
 };
+const TENS: Record<string, number> = {
+  twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+};
+const NUMBER_WORD_TOKEN = new Set([
+  ...Object.keys(ONES),
+  ...Object.keys(TENS),
+  'hundred',
+  'thousand',
+]);
+
+/** B9: Proper compound English number-word parser (e.g. "forty five" -> 45, "one hundred twenty" -> 120). */
+function parseWordSequence(tokens: string[]): number | null {
+  let total = 0;
+  let current = 0;
+  let sawAny = false;
+  for (const raw of tokens) {
+    const t = raw.toLowerCase();
+    if (t === 'and') continue;
+    if (t in ONES) {
+      current += ONES[t];
+      sawAny = true;
+    } else if (t in TENS) {
+      current += TENS[t];
+      sawAny = true;
+    } else if (t === 'hundred') {
+      current = (current === 0 ? 1 : current) * 100;
+      sawAny = true;
+    } else if (t === 'thousand') {
+      total += (current === 0 ? 1 : current) * 1000;
+      current = 0;
+      sawAny = true;
+    } else {
+      break;
+    }
+  }
+  return sawAny ? total + current : null;
+}
 
 function normalizeNumbers(text: string): string {
-  let out = text.toLowerCase().trim();
-  for (const [word, num] of Object.entries(NUMBER_WORDS)) {
-    out = out.replace(new RegExp(`\\b${word}\\b`, 'gi'), String(num));
+  const parts = text.toLowerCase().trim().replace(/-/g, ' ').split(/\s+/);
+  const out: string[] = [];
+  let i = 0;
+  while (i < parts.length) {
+    const tok = parts[i].replace(/[^a-z]/g, '');
+    if (NUMBER_WORD_TOKEN.has(tok)) {
+      const seq: string[] = [];
+      while (i < parts.length) {
+        const cleanTok = parts[i].replace(/[^a-z]/g, '');
+        const punct = parts[i].slice(cleanTok.length);
+        if (NUMBER_WORD_TOKEN.has(cleanTok) || (cleanTok === 'and' && seq.length > 0 && i + 1 < parts.length && NUMBER_WORD_TOKEN.has(parts[i + 1].replace(/[^a-z]/g, '')))) {
+          seq.push(cleanTok);
+          i++;
+          if (punct) {
+            const val = parseWordSequence(seq);
+            out.push(`${val ?? seq.join(' ')}${punct}`);
+            seq.length = 0;
+            break;
+          }
+        } else {
+          break;
+        }
+      }
+      if (seq.length > 0) {
+        const val = parseWordSequence(seq);
+        out.push(val !== null ? String(val) : seq.join(' '));
+      }
+    } else {
+      out.push(parts[i]);
+      i++;
+    }
   }
-  return out;
+  return out.join(' ');
 }
 
 /**
@@ -161,12 +224,16 @@ export function parseVoiceCommand(rawText: string, defaultUnit: UnitKind = 'cm')
   if (/\bhalf\b.*\bsize\b/.test(cleaned)) {
     return { type: 'scale_object', value: 0.5, relative: true };
   }
-  const scaleMatch = cleaned.match(/\bscale(?:\s+\w+)*?\s+(?:to|by)?\s*(\d+(?:\.\d+)?)\s*(%|percent)?\b/);
+  const scaleMatch = cleaned.match(/\bscale(?:\s+\w+)*?\s+(to|by)?\s*(\d+(?:\.\d+)?)\s*(%|percent)?\b/);
   if (scaleMatch) {
-    const raw = Number(scaleMatch[1]);
-    const val = scaleMatch[2] ? raw / 100 : raw;
+    const prep = scaleMatch[1];
+    const raw = Number(scaleMatch[2]);
+    const isPercent = Boolean(scaleMatch[3]);
+    const val = isPercent ? raw / 100 : raw;
+    // B10: "scale by X" or "scale by X%" multiplies current scale; "scale to X" sets absolute scale.
+    const relative = prep === 'by' || (isPercent && prep !== 'to');
     if (Number.isFinite(val) && val > 0.05 && val < 20) {
-      return { type: 'scale_object', value: val, relative: false };
+      return { type: 'scale_object', value: val, relative };
     }
   }
 
@@ -193,10 +260,11 @@ export function parseVoiceCommand(rawText: string, defaultUnit: UnitKind = 'cm')
     return { type: 'set_position', vector: vec, unit, relative: true };
   }
 
-  // Standalone primitive name (e.g., "box tool")
+  // Standalone primitive name (e.g., "box tool", "extrusion tool" -> "extrude" B11)
   for (const [regex, primitive] of PRIMITIVE_SYNONYMS) {
     if (regex.test(cleaned) && /\btool\b/.test(cleaned)) {
-      return { type: 'set_tool', tool: primitive as SafeAppCommand['tool'] };
+      const toolId = primitive === 'extrusion' ? 'extrude' : primitive;
+      return { type: 'set_tool', tool: toolId as SafeAppCommand['tool'] };
     }
   }
 

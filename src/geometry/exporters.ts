@@ -3,6 +3,7 @@ import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js';
 import type { SceneObjectData, SceneWorkspace } from '../types/spatial';
 import { buildGeometry } from './primitives';
+import { computeWorldMatrixMap, decomposeMatrix } from '../scene/sceneGraph';
 
 function triggerDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -15,9 +16,14 @@ function triggerDownload(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export function buildExportGroupForTest(objects: ReadonlyArray<SceneObjectData>): THREE.Group {
+  return buildExportGroup(objects);
+}
+
 function buildExportGroup(objects: ReadonlyArray<SceneObjectData>): THREE.Group {
   const root = new THREE.Group();
   root.name = 'JARVIS_Scene';
+  const worldMap = computeWorldMatrixMap(objects);
   for (const obj of objects) {
     if (obj.kind === 'group' || !obj.visible) continue;
     const geo = buildGeometry(obj.kind, obj.params);
@@ -30,11 +36,20 @@ function buildExportGroup(objects: ReadonlyArray<SceneObjectData>): THREE.Group 
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.name = obj.name.replace(/\s+/g, '_');
-    mesh.position.set(...obj.position);
-    mesh.rotation.set(obj.rotation[0], obj.rotation[1], obj.rotation[2], 'XYZ');
-    mesh.scale.set(...obj.scale);
+    const worldMat = worldMap.get(obj.id);
+    if (worldMat) {
+      const { position, rotation, scale } = decomposeMatrix(worldMat);
+      mesh.position.set(...position);
+      mesh.rotation.set(rotation[0], rotation[1], rotation[2], 'XYZ');
+      mesh.scale.set(...scale);
+    } else {
+      mesh.position.set(...obj.position);
+      mesh.rotation.set(obj.rotation[0], obj.rotation[1], obj.rotation[2], 'XYZ');
+      mesh.scale.set(...obj.scale);
+    }
     root.add(mesh);
   }
+  root.updateMatrixWorld(true);
   return root;
 }
 

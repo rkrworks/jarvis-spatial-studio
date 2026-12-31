@@ -29,6 +29,7 @@ import {
   unitToMeters,
 } from '../geometry/units';
 import { useSceneStore } from '../scene/sceneStore';
+import { DraftNumberInput } from './DraftNumberInput';
 
 const SWATCH_COLORS = ['#22d3ee', '#38bdf8', '#60a5fa', '#2dd4bf', '#34d399', '#e2e8f0'];
 
@@ -102,8 +103,8 @@ export function InspectorPanel({
 
   const metrics = useMemo(() => {
     if (!primary || primary.kind === 'group') return null;
-    return computeObjectMetrics(primary);
-  }, [primary]);
+    return computeObjectMetrics(primary, ws.objects);
+  }, [primary, ws.objects]);
 
   if (!inspectorOpen) return null;
 
@@ -181,7 +182,7 @@ export function InspectorPanel({
                       <button
                         type="button"
                         className="icon-xs"
-                        onClick={() => updateObject(o.id, { visible: !o.visible })}
+                        onClick={() => updateObject(o.id, { visible: !o.visible }, true, { label: `${o.visible ? 'Hide' : 'Show'} ${o.name}` })}
                         aria-label={o.visible ? `Hide ${o.name}` : `Show ${o.name}`}
                       >
                         {o.visible ? <Eye size={13} /> : <EyeOff size={13} />}
@@ -189,7 +190,7 @@ export function InspectorPanel({
                       <button
                         type="button"
                         className="icon-xs"
-                        onClick={() => updateObject(o.id, { locked: !o.locked })}
+                        onClick={() => updateObject(o.id, { locked: !o.locked }, true, { label: `${o.locked ? 'Unlock' : 'Lock'} ${o.name}` })}
                         aria-label={o.locked ? `Unlock ${o.name}` : `Lock ${o.name}`}
                       >
                         {o.locked ? <Lock size={13} /> : <Unlock size={13} />}
@@ -261,7 +262,7 @@ export function InspectorPanel({
                     id="obj-name"
                     className="input-text"
                     value={primary.name}
-                    onChange={(e) => updateObject(primary.id, { name: e.target.value })}
+                    onChange={(e) => updateObject(primary.id, { name: e.target.value }, true, { label: `Rename ${primary.name}`, mergeKey: `rename:${primary.id}` })}
                   />
                 </div>
 
@@ -277,11 +278,12 @@ export function InspectorPanel({
                   {(['X', 'Y', 'Z'] as const).map((axis, i) => (
                     <label key={axis} className="num-field">
                       <span className={`axis-tag axis-${axis.toLowerCase()}`}>{axis}</span>
-                      <input
-                        type="number"
-                        step="1"
-                        value={Number(metersToUnit(primary.position[i], unit, ws.calibrationFactor).toFixed(2))}
-                        onChange={(e) => updateVec('position', i as 0 | 1 | 2, Number(e.target.value))}
+                      <DraftNumberInput
+                        step={1}
+                        decimals={3}
+                        value={metersToUnit(primary.position[i], unit, ws.calibrationFactor)}
+                        onCommit={(val) => updateVec('position', i as 0 | 1 | 2, val)}
+                        ariaLabel={`Position ${axis}`}
                       />
                     </label>
                   ))}
@@ -292,11 +294,12 @@ export function InspectorPanel({
                   {(['X', 'Y', 'Z'] as const).map((axis, i) => (
                     <label key={axis} className="num-field">
                       <span className={`axis-tag axis-${axis.toLowerCase()}`}>{axis}</span>
-                      <input
-                        type="number"
-                        step="5"
-                        value={Number(radToDeg(primary.rotation[i]).toFixed(1))}
-                        onChange={(e) => updateVec('rotation', i as 0 | 1 | 2, Number(e.target.value))}
+                      <DraftNumberInput
+                        step={5}
+                        decimals={2}
+                        value={radToDeg(primary.rotation[i])}
+                        onCommit={(val) => updateVec('rotation', i as 0 | 1 | 2, val)}
+                        ariaLabel={`Rotation ${axis}`}
                       />
                     </label>
                   ))}
@@ -307,12 +310,13 @@ export function InspectorPanel({
                   {(['X', 'Y', 'Z'] as const).map((axis, i) => (
                     <label key={axis} className="num-field">
                       <span className={`axis-tag axis-${axis.toLowerCase()}`}>{axis}</span>
-                      <input
-                        type="number"
-                        step="0.1"
-                        min="0.05"
-                        value={Number(primary.scale[i].toFixed(2))}
-                        onChange={(e) => updateVec('scale', i as 0 | 1 | 2, Number(e.target.value))}
+                      <DraftNumberInput
+                        step={0.1}
+                        min={0.05}
+                        decimals={3}
+                        value={primary.scale[i]}
+                        onCommit={(val) => updateVec('scale', i as 0 | 1 | 2, val)}
+                        ariaLabel={`Scale ${axis}`}
                       />
                     </label>
                   ))}
@@ -432,7 +436,7 @@ export function InspectorPanel({
                       type="button"
                       className={`swatch ${primary.color.toLowerCase() === hex ? 'is-active' : ''}`}
                       style={{ background: hex }}
-                      onClick={() => updateObject(primary.id, { color: hex })}
+                      onClick={() => updateObject(primary.id, { color: hex }, true, { label: `Recolor ${primary.name}` })}
                       aria-label={`Set color ${hex}`}
                     />
                   ))}
@@ -448,14 +452,14 @@ export function InspectorPanel({
                   max="0.9"
                   step="0.05"
                   value={primary.opacity}
-                  onChange={(e) => updateObject(primary.id, { opacity: Number(e.target.value) })}
+                  onChange={(e) => updateObject(primary.id, { opacity: Number(e.target.value) }, true, { label: `Opacity ${primary.name}`, mergeKey: `opacity:${primary.id}` })}
                 />
 
                 <label className="check-row">
                   <input
                     type="checkbox"
                     checked={primary.wireframe}
-                    onChange={(e) => updateObject(primary.id, { wireframe: e.target.checked })}
+                    onChange={(e) => updateObject(primary.id, { wireframe: e.target.checked }, true, { label: `Wireframe ${primary.name}` })}
                   />
                   <span>Wireframe only</span>
                 </label>
